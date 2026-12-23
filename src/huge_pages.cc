@@ -14,6 +14,7 @@
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+using namespace atomic_queue;
 using std::fprintf;
 using std::fputs;
 
@@ -91,7 +92,16 @@ atomic_queue::HugePages::~HugePages() noexcept {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+static ATOMIC_QUEUE_INLINE size_t round_up_to_l1d_prefetch_size(size_t size) noexcept {
+    // rigtorp::SPSCQueue demands the double alignment.
+    constexpr int N_CACHE_LINE_PREFETCH = 2;
+
+    constexpr size_t CACHE_LINE_PREFETCH_MASK = N_CACHE_LINE_PREFETCH * CACHE_LINE_SIZE - 1;
+    return (size + CACHE_LINE_PREFETCH_MASK) & ~CACHE_LINE_PREFETCH_MASK;
+}
+
 void* atomic_queue::HugePages::allocate(size_t size, std::nothrow_t) noexcept {
+    size = round_up_to_l1d_prefetch_size(size);
     if(static_cast<size_t>(end_ - cur_) < size)
         return 0;
     void* p = cur_;
@@ -107,6 +117,7 @@ void* atomic_queue::HugePages::allocate(size_t size) {
 }
 
 void atomic_queue::HugePages::deallocate(void* p, size_t size) noexcept {
+    size = round_up_to_l1d_prefetch_size(size);
     auto q = cur_ - size;
     if(q == p) // Can only deallocate the last allocation at the end.
         cur_ = q;

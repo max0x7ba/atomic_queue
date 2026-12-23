@@ -21,6 +21,8 @@
 
 #include "moodycamel.h"
 
+#include <rigtorp/SPSCQueue.h>
+
 #endif // ATOMIC_QUEUE_BENCHMARKS_MIN
 
 #include "cpu_base_frequency.h"
@@ -218,6 +220,29 @@ template <class T, class... Policies>
 struct region_guard_traits<xenium::ramalhete_queue<T, Policies...>> {
     using region_guard = typename xenium::ramalhete_queue<T, Policies...>::region_guard;
 };
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+template<class T>
+struct RigtorpSpScAdapter : rigtorp::SPSCQueue<T, HugePageAllocator<T>> {
+    using Queue = rigtorp::SPSCQueue<T, HugePageAllocator<T>>;
+    using value_type = T;
+
+    ATOMIC_QUEUE_INLINE explicit RigtorpSpScAdapter(size_t capacity)
+        : Queue(capacity)
+    {
+        assert(is_suitably_aligned(this));
+    }
+
+    ATOMIC_QUEUE_INLINE T pop() {
+        T element;
+        while(!this->Queue::try_pop(element))
+            spin_loop_pause();
+        return element;
+    }
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #endif // ATOMIC_QUEUE_BENCHMARKS_MIN
 
@@ -575,6 +600,9 @@ ATOMIC_QUEUE_NOINLINE void run_throughput_benchmarks(Params const* params) {
 
     if(ATOMIC_QUEUE_LIKELY(!params->options.minimal())) {
 #if ! ATOMIC_QUEUE_BENCHMARKS_MIN
+        time_throughput_spsc("rigtorp::SPSCQueue", params, Type<RetryDecorator<CapacityArgAdaptor<RigtorpSpScAdapter<unsigned>, C>>>{});
+        time_throughput_spsc("Optimist rigtorp::SPSCQueue", params, Type<CapacityArgAdaptor<RigtorpSpScAdapter<unsigned>, C>>{});
+
         time_throughput_spsc("moodycamel::ReaderWriterQueue", params, Type<MoodyCamelReaderWriterQueue<unsigned, C>>{});
         time_throughput_mpmc("moodycamel::ConcurrentQueue", params, Type<MoodyCamelQueue<unsigned, C>>{});
 
@@ -756,6 +784,9 @@ void run_ping_pong_benchmarks(Params const* params) {
 
     if(ATOMIC_QUEUE_LIKELY(!params->options.minimal())) {
 #if ! ATOMIC_QUEUE_BENCHMARKS_MIN
+        time_ping_pong<RetryDecorator<CapacityArgAdaptor<RigtorpSpScAdapter<unsigned>, C>>>("rigtorp::SPSCQueue", params);
+        time_ping_pong<CapacityArgAdaptor<RigtorpSpScAdapter<unsigned>, C>>("Optimist rigtorp::SPSCQueue", params);
+
         time_ping_pong<MoodyCamelReaderWriterQueue<unsigned, C>>("moodycamel::ReaderWriterQueue", params);
         time_ping_pong<MoodyCamelQueue<unsigned, C>>("moodycamel::ConcurrentQueue", params);
 

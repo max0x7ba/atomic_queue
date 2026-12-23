@@ -2,15 +2,18 @@
 
 # Usage examples (assuming this directory is ~/src/atomic_queue):
 #
-#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) run_tests
-#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) TOOLSET=clang-20 BUILD=debug TAGS run_tests
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 run_tests
 #
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_ci
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_min_quick
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_n
+#
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=clang-20 BUILD=debug TAGS run_tests
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 BUILD=debug run_tests
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 BUILD=sanitize run_tests
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 BUILD=sanitize2 run_tests
 #
-#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_tests run_benchmarks_quick
-#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=clang-20 run_tests run_benchmarks_quick
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=clang-20 run_tests run_benchmarks_min_quick
 #
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_tests asm_throughput asm_latency
 #
@@ -188,6 +191,9 @@ cppflags.xenium := -I../xenium
 cxxflags.xenium :=
 ldlibs.xenium :=
 
+cppflags.SPSCQueue := -I../SPSCQueue/include
+cxxflags.SPSCQueue := -std=c++20 # Wants C++20 features.
+
 recompile := ${build_dir}/.make/recompile
 relink := ${build_dir}/.make/relink
 
@@ -220,8 +226,8 @@ ${build_dir}/tests.o : cppflags += -DBOOST_TEST_DYN_LINK=1
 ${build_dir}/tests :   ldlibs += -lboost_unit_test_framework
 
 benchmarks_src := benchmarks.cc cpu_base_frequency.cc huge_pages.cc
-${build_dir}/benchmarks.o : cppflags += ${cppflags.tbb} ${cppflags.moodycamel} ${cppflags.xenium}
-${build_dir}/benchmarks.o : cxxflags += -std=c++17 ${cxxflags.tbb} ${cxxflags.moodycamel} ${cxxflags.xenium} # benchmarks.cc uses c++17 features.
+${build_dir}/benchmarks.o : cppflags += ${cppflags.tbb} ${cppflags.moodycamel} ${cppflags.xenium} ${cppflags.SPSCQueue}
+${build_dir}/benchmarks.o : cxxflags += -std=c++17 ${cxxflags.tbb} ${cxxflags.moodycamel} ${cxxflags.xenium} ${cxxflags.SPSCQueue} # benchmarks.cc uses c++17 features.
 ${build_dir}/benchmarks   : private ldlibs += ${ldlibs.tbb} ${ldlibs.moodycamel} ${ldlibs.xenium} -ldl
 
 benchmarks_min_src := benchmarks_min.cc cpu_base_frequency.cc huge_pages.cc
@@ -291,8 +297,11 @@ run_benchmarks_n : results/$${new_filename}.${N}.txt
 run_benchmarks_perf : perf/$${new_filename}.txt
 	@printf "%(%F %T)T $@ saved \e[32m$(abspath $<)\e[0m\n\n"
 
-run_benchmarks_quick : ${build_dir}/benchmarks_min
+run_benchmarks_min_quick : ${build_dir}/benchmarks_min
 	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4-7 /bin/time -f '${TIME}' $<
+
+run_benchmarks_quick : ${build_dir}/benchmarks
+	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4,8 /bin/time -f '${TIME}' $<
 
 # GitHub runners have 4 CPUs.
 # https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#standard-github-hosted-runners-for-public-repositories
@@ -357,7 +366,7 @@ asm_% : $${$$@.o} ${util_sh} $$(if $${symbol_regex},force,$$(error $$@ is not de
 -include $(sort ${auto_generated_header_d}) # Remove duplicates and include.
 endif # Not cleanining.
 
-.PHONY : update_env_txt env versions run_benchmarks_quick clean distclean all compile_commands compile_commands.json make_commands.txt TAGS TAGS2 run_tests run_benchmarks_n run_benchmarks_perf env2 run_ci run_benchmarks_ci
+.PHONY : update_env_txt env versions run_benchmarks_quick run_benchmarks_min_quick clean distclean all compile_commands compile_commands.json make_commands.txt TAGS TAGS2 run_tests run_benchmarks_n run_benchmarks_perf env2 run_ci run_benchmarks_ci
 
 endif # Build with a single toolset.
 

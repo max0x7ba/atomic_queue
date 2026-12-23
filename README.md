@@ -84,6 +84,7 @@ Several other well established and popular thread-safe containers are used for r
 | `xenium::vyukov_bounded_queue` | MPMC | A bounded queue based on the version proposed by [Vyukov](https://groups.google.com/forum/#!topic/lock-free/-bqYlfbQmH0). |
 | `tbb::spin_mutex` | MPMC | A locked fixed capacity ring-buffer with `tbb::spin_mutex` from Intel Threading Building Blocks. |
 | `tbb::concurrent_bounded_queue` | MPMC | Eponymous queue used in non-blocking mode from Intel Threading Building Blocks. |
+| `rigtorp::SPSCQueue` | SPSC | A fixed capacity lock-free queue. |
 
 ## Library contents
 ### Available queues
@@ -216,6 +217,7 @@ Building and running the benchmarks require additional third-party libraries:
 git clone https://github.com/cameron314/concurrentqueue.git
 git clone https://github.com/cameron314/readerwriterqueue.git
 git clone https://github.com/mpoeter/xenium.git
+git clone https://github.com/rigtorp/SPSCQueue.git
 
 git clone https://github.com/max0x7ba/atomic_queue.git
 cd atomic_queue
