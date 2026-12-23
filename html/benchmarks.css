@@ -48,6 +48,10 @@ p.homepage {
     user-select: none;
 }
 
+h1.view-toggle + div > :first-child {
+    margin-top: 0;
+}
+
 svg.arrow-down-circle {
     fill: currentColor;
     width: 1em;
