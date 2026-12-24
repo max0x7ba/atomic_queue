@@ -42,3 +42,4 @@ Contributors:
 - Michiel van Slobbe (https://github.com/max0x7ba/atomic_queue/pull/113)
 - Michiel van Slobbe (https://github.com/max0x7ba/atomic_queue/pull/114)
 - Michiel van Slobbe (https://github.com/max0x7ba/atomic_queue/pull/115)
+- Li Fenghao (https://github.com/max0x7ba/atomic_queue/pull/116)
