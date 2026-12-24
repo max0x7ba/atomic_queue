@@ -5,6 +5,7 @@
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 run_tests
 #
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_ci
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_quick
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_min_quick
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_n
 #
@@ -19,11 +20,11 @@
 #
 #   AQB=1 /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_n
 #
-#   AQN=100000 AQB=131 taskset -c 8-15 /bin/time make -C ~/src/atomic_queue -Rj8 T=1 TOOLSET=gcc-14 CPPFLAGS="-DATOMIC_QUEUE_REMAP=RemapBmi" run_benchmarks_n TAG=5825u-RemapBmi
-#   AQN=100000 AQB=131 taskset -c 8-15 /bin/time make -C ~/src/atomic_queue -Rj8 T=2 TOOLSET=gcc-14 CPPFLAGS="-DATOMIC_QUEUE_REMAP=RemapAnd" run_benchmarks_n TAG=5825u-RemapAnd
-#   AQN=100000 AQB=131 taskset -c 8-15 /bin/time make -C ~/src/atomic_queue -Rj8 T=3 TOOLSET=gcc-14 CPPFLAGS="-DATOMIC_QUEUE_REMAP=RemapXor" run_benchmarks_n TAG=5825u-RemapXor
+#   AQN=100000 AQB=131 taskset -c 8-15 time make -C ~/src/atomic_queue -Rj8 T=1 TOOLSET=gcc-14 CPPFLAGS="-DATOMIC_QUEUE_REMAP=RemapBmi" run_benchmarks_n TAG=5825u-RemapBmi
+#   AQN=100000 AQB=131 taskset -c 8-15 time make -C ~/src/atomic_queue -Rj8 T=2 TOOLSET=gcc-14 CPPFLAGS="-DATOMIC_QUEUE_REMAP=RemapAnd" run_benchmarks_n TAG=5825u-RemapAnd
+#   AQN=100000 AQB=131 taskset -c 8-15 time make -C ~/src/atomic_queue -Rj8 T=3 TOOLSET=gcc-14 CPPFLAGS="-DATOMIC_QUEUE_REMAP=RemapXor" run_benchmarks_n TAG=5825u-RemapXor
 #
-#   AQB=1 taskset -c 8-15:2 /bin/time make -C ~/src/atomic_queue -Rj4 T=1 TOOLSET=gcc-14 run_benchmarks_n N=2 TAG=5825u_4-smt0
+#   AQB=1 taskset -c 8-15:2 time make -C ~/src/atomic_queue -Rj4 T=1 TOOLSET=gcc-14 run_benchmarks_n N=2 TAG=5825u_4-smt0
 #
 # Build and run with multiple toolsets in parallel:
 #
@@ -284,7 +285,7 @@ ${recompile} ${relink} : ${build_dir}/.make/% : $$(shell /bin/cmp --quiet $$@ <(
 new_filename = $(shell date "+${TAG}.%Y%m%dT%H%M%S.${TOOLSET}.$$(nproc)")
 
 results/%.txt : ${build_dir}/benchmarks | $$(dir $$@)
-	{ for((i=1;i<=${N};++i)); do printf "\n%(%F %T)T [$$i/${N}] "; ${chrt_fifo} /bin/time -f '${TIME}' $<; echo; done; } |& tee -i $@
+	{ for((i=1;i<=${N};++i)); do printf "\n%(%F %T)T [$$i/${N}] "; ${chrt_fifo} time -f '${TIME}' $<; echo; done; } |& tee -i $@
 
 perf/%.txt : ${build_dir}/benchmarks | $$(dir $$@)
 	{ printf "\n%(%F %T)T "; ${chrt_fifo} perf stat -dd $< ; echo; } |& tee -i $@
@@ -298,15 +299,15 @@ run_benchmarks_perf : perf/$${new_filename}.txt
 	@printf "%(%F %T)T $@ saved \e[32m$(abspath $<)\e[0m\n\n"
 
 run_benchmarks_min_quick : ${build_dir}/benchmarks_min
-	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4-7 /bin/time -f '${TIME}' $<
+	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4-7 time -f '${TIME}' $<
 
 run_benchmarks_quick : ${build_dir}/benchmarks
-	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4,8 /bin/time -f '${TIME}' $<
+	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4-7 time -f '${TIME}' $<
 
 # GitHub runners have 4 CPUs.
 # https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#standard-github-hosted-runners-for-public-repositories
 run_benchmarks_ci : ${build_dir}/benchmarks_min
-	${chrt_fifo} taskset -c 0-3 /bin/time -f '${TIME}' $< 2>&1
+	${chrt_fifo} taskset -c 0-3 time -f '${TIME}' $< 2>&1
 
 run_tests : ${build_dir}/tests
 	$< --log_level=unit_scope --report_level=short
