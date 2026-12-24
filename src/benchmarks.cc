@@ -755,8 +755,7 @@ void run_ping_pong_benchmarks(Params const* params) {
     time_ping_pong<BoostSpScAdapter<boost::lockfree::spsc_queue<unsigned, boost::lockfree::capacity<C>>>>(
         "boost::lockfree::spsc_queue", params);
 
-    // Use MAXIMIZE_THROUGHPUT=false for better latency.
-    using SPSC = QueueTypes<C, true, false, false>;
+    using SPSC = QueueTypes<C, true, true, true>;
 
     if(ATOMIC_QUEUE_LIKELY(!params->options.no_variant_1())) {
         if(ATOMIC_QUEUE_LIKELY(!params->options.no_variant_a())) {
