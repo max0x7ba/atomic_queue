@@ -52,6 +52,9 @@ if ( ATOMIC_QUEUE_BUILD_BENCHMARKS_MIN )
         atomic_queue
         Boost::headers
     )
+    if(LINUX AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_link_libraries(atomic_queue_benchmarks_min atomic)
+    endif()
 
     add_test(
         NAME atomic_queue_benchmarks_min
