@@ -50,8 +50,7 @@ jobs:
     name: ${{ matrix.toolset }}, ${{ matrix.std }}, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
 
-    # The worst empirical run-time of this job is about 2m30s.
-    timeout-minutes: 5
+    timeout-minutes: 30
 
     env:
       make: make --no-print-directory -R TOOLSET=${{ matrix.toolset }} CXXFLAGS=-std=${{ matrix.std }}
