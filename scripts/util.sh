@@ -91,8 +91,8 @@ function benchmark {(
 )}
 
 
-# cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/adea692.ryzen_5825u.*.33.txt
-# cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/632bae1.ryzen_5950x.*.33.txt
+# cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/0160a9b.ryzen_5825u.*.33.txt
+# cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/98c996b.ryzen_5950x.*.33.txt
 function format_benchmark {(
     set -eu
     local prefix=(cc smt) r m
