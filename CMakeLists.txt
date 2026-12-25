@@ -1,6 +1,6 @@
 CMAKE_MINIMUM_REQUIRED( VERSION 3.25 )
 
-PROJECT(atomic_queue VERSION 1.9.4)
+PROJECT(atomic_queue VERSION 1.9.5)
 
 OPTION( ATOMIC_QUEUE_BUILD_TESTS
     "If the tests should be built."
