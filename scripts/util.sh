@@ -56,7 +56,8 @@ EOF
 )}
 
 
-# cd ~/src/atomic_queue; source ./scripts/util.sh; benchmark ryzen_5825u
+# cd ~/src/atomic_queue; source ./scripts/util.sh; N=33 benchmark ryzen_5950x
+# cd ~/src/atomic_queue; source ./scripts/util.sh; N=33 benchmark ryzen_5825u
 # cd ~/src/atomic_queue; source ./scripts/util.sh; N=2 benchmark ryzen_5825u_4
 function benchmark {(
     set -eu
