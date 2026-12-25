@@ -414,6 +414,13 @@ protected:
         assert(is_suitably_aligned(&downcast())); // Storage must be suitably aligned for the derived Queue object.
     }
 
+    AtomicQueueCommon(AtomicQueueCommon&& b) noexcept
+        : AtomicQueueCommon(static_cast<AtomicQueueCommon const&>(b))
+    {
+        b.end_.store(0, X);
+        b.beg_.store(0, X);
+    }
+
     AtomicQueueCommon& operator=(AtomicQueueCommon const& b) noexcept {
         details::copy_relaxed(end_, b.end_);
         details::copy_relaxed(beg_, b.beg_);

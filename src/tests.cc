@@ -337,6 +337,28 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(move_constructor_assignment, Queue, move_construct
     BOOST_CHECK(!q2.capacity());
 }
 
+template<class Queue, class T>
+void check_moved_from_queue_is_empty(T a, T b) {
+    Queue q;
+    BOOST_REQUIRE(q.try_push(std::move(a)));
+    BOOST_REQUIRE_EQUAL(q.was_size(), 1u);
+
+    Queue q2 = std::move(q);
+    BOOST_CHECK_EQUAL(q2.was_size(), 1u);
+    BOOST_CHECK(!q.capacity());
+    BOOST_CHECK_EQUAL(q.was_size(), 0u);
+    BOOST_REQUIRE(q.was_empty());
+
+    T element{};
+    BOOST_CHECK(!q.try_pop(element));
+    BOOST_CHECK(!q.try_push(std::move(b)));
+}
+
+BOOST_AUTO_TEST_CASE(moved_from_queue_is_empty) {
+    check_moved_from_queue_is_empty<CapacityArgAdaptor<AtomicQueueB<int>, 2>>(1, 2);
+    check_moved_from_queue_is_empty<CapacityArgAdaptor<AtomicQueueB2<std::unique_ptr<int>>, 2>>(std::unique_ptr<int>{new int{1}}, std::unique_ptr<int>{new int{2}});
+}
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Start the push/pop counters just below 2^32 to cross the 32-bit counter wraparound quickly.
