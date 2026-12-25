@@ -15,27 +15,29 @@ $(function() {
         opacity: 1
     }};
 
-    const settings = {
-     "boost::lockfree::spsc_queue": [$.extend(true, {pattern: {color: '#8E44AD'}}, spsc_pattern),  0],
-   "moodycamel::ReaderWriterQueue": [$.extend(true, {pattern: {color: '#BA4A00'}}, spsc_pattern),  1],
-                "pthread_spinlock": ['#58D68D',  2],
-                      "std::mutex": ['#239B56',  3],
-                 "tbb::spin_mutex": ['#3498DB',  4],
-   "tbb::concurrent_bounded_queue": ['#9ACCED',  5],
-          "boost::lockfree::queue": ['#AA73C2',  6],
-     "moodycamel::ConcurrentQueue": ['#BA4A00',  7],
-     "xenium::michael_scott_queue": ['#73C6B6',  8],
-         "xenium::ramalhete_queue": ['#45B39D',  9],
-    "xenium::vyukov_bounded_queue": ['#16A085', 10],
-                     "AtomicQueue": ['#FFFF00', 11],
-                    "AtomicQueueB": ['#FFFF40', 12],
-                    "AtomicQueue2": ['#FFFF80', 13],
-                   "AtomicQueueB2": ['#FFFFBF', 14],
-             "OptimistAtomicQueue": ['#FF0000', 15],
-            "OptimistAtomicQueueB": ['#FF4040', 16],
-            "OptimistAtomicQueue2": ['#FF8080', 17],
-           "OptimistAtomicQueueB2": ['#FFBFBF', 18]
-    };
+    const settings = Object.fromEntries(Object.entries({
+     "boost::lockfree::spsc_queue": $.extend(true, {pattern: {color: '#8E44AD'}}, spsc_pattern),
+   "moodycamel::ReaderWriterQueue": $.extend(true, {pattern: {color: '#BA4A00'}}, spsc_pattern),
+              "rigtorp::SPSCQueue": $.extend(true, {pattern: {color: '#45B39D'}}, spsc_pattern),
+     "Optimist rigtorp::SPSCQueue": $.extend(true, {pattern: {color: '#3B9784'}}, spsc_pattern),
+                "pthread_spinlock": '#58D68D',
+                      "std::mutex": '#239B56',
+                 "tbb::spin_mutex": '#3498DB',
+   "tbb::concurrent_bounded_queue": '#9ACCED',
+          "boost::lockfree::queue": '#AA73C2',
+     "moodycamel::ConcurrentQueue": '#BA4A00',
+     "xenium::michael_scott_queue": '#73C6B6',
+         "xenium::ramalhete_queue": '#45B39D',
+    "xenium::vyukov_bounded_queue": '#16A085',
+                     "AtomicQueue": '#FFFF00',
+                    "AtomicQueueB": '#FFFF40',
+                    "AtomicQueue2": '#FFFF80',
+                   "AtomicQueueB2": '#FFFFBF',
+             "OptimistAtomicQueue": '#FF0000',
+            "OptimistAtomicQueueB": '#FF4040',
+            "OptimistAtomicQueue2": '#FF8080',
+           "OptimistAtomicQueueB2": '#FFBFBF'
+    }).map((kv, idx) => [kv[0], [kv[1], idx]]));
 
     function prec0(v) {
         return Highcharts.numberFormat(v, 0);
