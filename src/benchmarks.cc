@@ -344,11 +344,27 @@ struct SharedState {
         return threads + n_threads++;
     }
 
-    template<class... Args>
-    ATOMIC_QUEUE_NOINLINE void create_thread(Args... args) {
-        set_default_thread_affinity(hw_thread_ids[n_threads]);
+    template<class F>
+    ATOMIC_QUEUE_NOINLINE void create_thread(F f) {
         auto& thr = threads[n_threads];
-        thr.thread = std::thread(args..., this, &thr);
+        unsigned const hw_thread_id = hw_thread_ids[n_threads];
+
+#ifndef __FTLC__
+        // Interposing pthread_create allows starting the new thread on another CPU.
+        set_default_thread_affinity(hw_thread_id);
+        thr.thread = std::thread(f, this, &thr);
+#else
+        // ftlc cannot interpose pthread_create.
+        // Otherwise, the new FIFO thread ends up being placed on the current thread's CPU here.
+        // That CPU runs only one of the two FIFO threads here, the other FIFO thread may wait for the CPU forever.
+        // Pin the new thread to its CPU in the both code paths/threads to deschedule it off the current thread's CPU robustly.
+        thr.thread = std::thread([f, this, i = n_threads] {
+            set_thread_affinity(hw_thread_ids[i]);
+            f(this, &threads[i]);
+        });
+        set_thread_affinity(hw_thread_id, thr.thread);
+#endif
+
         ++n_threads;
     }
 

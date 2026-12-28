@@ -126,9 +126,12 @@ CpuInfo::CpuInfo() {
 
     ghz = bogomips_to_ghz(bogomips, n_cpu_cores, n_siblings);
 
-    if(std::thread::hardware_concurrency() != cores.size())
-        throw std::runtime_error("CpuInfo::cores invariant broken.");
     CpuSet::get_available().filter(cores);
+
+    // fltc reports cores available to the process, not the total.
+    auto hardware_concurrency = std::thread::hardware_concurrency();
+    if(hardware_concurrency < cores.size())
+        throw std::runtime_error("CpuInfo::cores invariant broken.");
 }
 
 void CpuInfo::log(char const* clock_name) const noexcept {
@@ -157,26 +160,33 @@ std::vector<unsigned> CpuInfo::hw_thread_ids() const {
 
 namespace {
 
-void set_thread_affinity_(cpu_set_t const& cpuset) {
-    // TODO: Investigate whether setting the thread affinity after starting the thread can cause the
-    // thread stack to be on a remote NUMA node.
-    auto thread = ::pthread_self();
+void set_thread_affinity_(unsigned hw_thread_id, pthread_t thread) {
+    // TODO: Investigate whether setting the thread affinity after starting the thread can cause the thread stack to be on a remote NUMA node.
+
+    cpu_set_t cpuset;
+    CPU_ZERO(&cpuset);
+    CPU_SET(hw_thread_id, &cpuset);
+
     if(int err = ::pthread_setaffinity_np(thread, sizeof cpuset, &cpuset))
         throw std::system_error(err, std::system_category(), "pthread_setaffinity_np");
 }
 
+template<class U>
+void set_thread_affinity_(unsigned hw_thread_id, U native_handle) {
+    static_assert(sizeof(pthread_t) == sizeof(native_handle), "Unexpected std::thread::native_handle_type.");
+    set_thread_affinity_(hw_thread_id, reinterpret_cast<pthread_t>(native_handle));
+}
+
 int default_thread_affinity = -1;
-auto const real_pthread_create = reinterpret_cast<decltype(&pthread_create)>(::dlsym(RTLD_NEXT, "pthread_create"));
 
 } // namespace
 
 void atomic_queue::set_thread_affinity(unsigned hw_thread_id) {
-    // TODO: Investigate whether setting the thread affinity after starting the thread can cause the
-    // thread stack to be on a remote NUMA node.
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET(hw_thread_id, &cpuset);
-    set_thread_affinity_(cpuset);
+    set_thread_affinity_(hw_thread_id, ::pthread_self());
+}
+
+void atomic_queue::set_thread_affinity(unsigned hw_thread_id, std::thread& thr) {
+    set_thread_affinity_(hw_thread_id, thr.native_handle());
 }
 
 // void atomic_queue::reset_thread_affinity() {
@@ -192,6 +202,10 @@ void atomic_queue::set_default_thread_affinity(unsigned hw_thread_id) noexcept {
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+#ifndef __FTLC__ // ftlc executables are static and cannot interpose pthread_create. SharedState::create_thread sets the affinity instead.
+
+auto const real_pthread_create = reinterpret_cast<decltype(&pthread_create)>(::dlsym(RTLD_NEXT, "pthread_create"));
 
 int pthread_create(pthread_t* newthread,
                    pthread_attr_t const* attr,
@@ -224,6 +238,8 @@ int pthread_create(pthread_t* newthread,
 
     return r;
 }
+
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 

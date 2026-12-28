@@ -7,7 +7,9 @@
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_ci
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_quick
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_min_quick
+#
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_n
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_min_n
 #
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=clang-20 BUILD=debug TAGS run_tests
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 BUILD=debug run_tests
@@ -17,6 +19,8 @@
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=clang-20 run_tests run_benchmarks_min_quick
 #
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_tests asm_throughput asm_latency
+#
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=ftlc run_example
 #
 #   AQB=1 /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_n
 #
@@ -138,9 +142,17 @@ cc.clang := clang
 ld.clang := clang++
 ar.clang := ar
 
+cxx.ftlc := ftlc
+cc.ftlc := ftlc
+ld.ftlc := ftlc
+ar.ftlc := ar
+
+# Toolsets which compile sources directly into executables, without intermediate object files.
+direct_exe.ftlc := 1
+
 head1 := /bin/awk 'FNR<2'
 
-toolset_family := $(or $(findstring gcc,${TOOLSET}),$(findstring clang,${TOOLSET}))
+toolset_family := $(or $(findstring gcc,${TOOLSET}),$(findstring clang,${TOOLSET}),$(findstring ftlc,${TOOLSET}))
 toolset_suffix := $(subst ${toolset_family},,${TOOLSET})
 toolset_flags = $(or ${${1}.${TOOLSET}},${${1}.${toolset_family}},$(error ${1}.${TOOLSET} is undefined))
 toolset_exe = $(or ${${1}.${TOOLSET}},$(and ${${1}.${toolset_family}},${${1}.${toolset_family}}${toolset_suffix}),${2},$(error ${1}.${TOOLSET} is undefined))
@@ -150,8 +162,9 @@ CC := $(call toolset_exe,cc)
 LD := $(call toolset_exe,ld)
 AR := $(call toolset_exe,ar,ar)
 
-cxxflags.x86_64 := -fcf-protection=none -masm=intel
-cxxflags.gcc.x86_64 :=
+cxxflags.x86_64 := -fcf-protection=none
+cxxflags.gcc.x86_64 := -masm=intel
+cxxflags.clang.x86_64 := -masm=intel
 
 cxxflags.gcc.asm.1 := -save-temps=obj -fverbose-asm
 cxxflags.gcc.debug := -Og -f{stack-protector-all,no-omit-frame-pointer} # -D_GLIBCXX_DEBUG
@@ -170,15 +183,31 @@ cxxflags.clang.debug := -O0 -fstack-protector-all $(and ${has_native},-march=nat
 cxxflags.clang.release := -O3 -fno-stack-protector -falign-functions=64 -DNDEBUG $(and ${has_native},-march=native -mtune=native)
 cxxflags.clang.sanitize := ${cxxflags.clang.debug} -fsanitize=thread
 cxxflags.clang.sanitize2 := ${cxxflags.clang.debug} -fsanitize=undefined,address
-cxxflags.clang := -stdlib=libstdc++ -f{no-plt,no-math-errno,finite-math-only,message-length=0} -W{all,extra,error} ${cxxflags.clang.${BUILD}}
+cxxflags.clang := -stdlib=libstdc++ -f{no-plt,no-math-errno,finite-math-only,message-length=0} -W{all,extra,error} ${cxxflags.clang.${BUILD}} ${cxxflags.clang.${uname_m}}
 # ldflags.clang.debug := -latomic # A work-around for clang bug.
 ldflags.clang.sanitize := ${ldflags.clang.debug} -fsanitize=thread
 ldflags.clang.sanitize2 := ${ldflags.clang.debug} -fsanitize=undefined,address
 ldflags.clang := -g ${use_ld} -stdlib=libstdc++ -latomic ${ldflags.clang.${BUILD}}
 
+# ftlc links static executables and cannot link prebuilt libraries, such as Boost.Test or TBB.
+# ftlc doesn't search /usr/include and its libc headers conflict with those in there. Expose the Boost headers only, through a symlink.
+# Work-arounds for ftlc-0.4.28 failing to compile Boost headers:
+# * BOOST_PARAMETER_DISABLE_MP11_USAGE avoids an error in Boost.Parameter.
+# * boost/mpl/assert.hpp uses identifier assert, which conflicts with ftlc's assert macro in NDEBUG builds, unless included first.
+boost_symlink.ftlc := ${build_dir}/include/boost
+cppflags.ftlc := -isystem ${build_dir}/include -DBOOST_NO_AUTO_PTR -DBOOST_PARAMETER_DISABLE_MP11_USAGE -include boost/mpl/assert.hpp
+cxxflags.ftlc.debug := -O0 -fstack-protector-all
+cxxflags.ftlc.release := -O3 -mtune=native -fno-stack-protector -DNDEBUG
+cxxflags.ftlc.sanitize := ${cxxflags.ftlc.debug} -fsanitize=thread # Not supported as of ftlc-0.4.28, fails with a clear error.
+cxxflags.ftlc.sanitize2 := ${cxxflags.ftlc.debug} -fsanitize=undefined # No address sanitizer as of ftlc-0.4.28.
+cxxflags.ftlc := -march=native -f{no-plt,no-math-errno,finite-math-only,message-length=0} -W{all,extra,error} ${cxxflags.ftlc.${BUILD}} ${cxxflags.ftlc.${uname_m}}
+ldflags.ftlc.sanitize := -fsanitize=thread
+ldflags.ftlc.sanitize2 := -fsanitize=undefined
+ldflags.ftlc := -g ${ldflags.ftlc.${BUILD}}
+
 # Additional CPPFLAGS, CXXFLAGS, LDLIBS, LDFLAGS can come from the command line, e.g. make CPPFLAGS='-I<my-include-dir>', or from environment variables.
 cxxflags := -std=c++14 -pthread -g $(call toolset_flags,cxxflags) ${cxxflags.${uname_m}} ${CXXFLAGS}
-cppflags := -Iinclude ${CPPFLAGS}
+cppflags := -Iinclude ${cppflags.${toolset_family}} ${CPPFLAGS}
 ldflags := -pthread $(call toolset_flags,ldflags) -Wl,-z,norelro,-z,now,-z,max-page-size=0x200000,-z,common-page-size=0x200000,-z,separate-code,--build-id=none ${LDFLAGS}
 ldlibs := -lrt ${LDLIBS}
 
@@ -198,11 +227,15 @@ cxxflags.SPSCQueue := -std=c++20 # Wants C++20 features.
 recompile := ${build_dir}/.make/recompile
 relink := ${build_dir}/.make/relink
 
+# The file, sans directory, produced by compiling $(1).cc: the executable for direct_exe toolsets, the object file otherwise.
+direct_exe := ${direct_exe.${toolset_family}}
+compiled = ${1}$(if ${direct_exe},,.o)
+
 COMPILE.CXX = ${CXX} -o $@ -c ${cppflags} ${cxxflags} -MD -MP $<
+COMPILE.EXE = ${CXX} -o $@ ${cppflags} ${cxxflags} -MD -MP $(ldflags) ${${@F}_src:%=src/%} $(ldlibs)
 LINK.EXE = ${LD} -o $@ $(ldflags) $(filter-out ${relink},$^) $(ldlibs)
 LINK.SO = ${LD} -o $@ -shared $(ldflags) $(filter-out ${relink},$^) $(ldlibs)
 LINK.A = ${AR} rscT $@ $(filter-out ${relink},$^)
-
 
 # $(call log_kv,MAKEFLAGS dry_run cleaning not_cleaning)
 ifneq (,$(findstring n,$(firstword -${MAKEFLAGS})))
@@ -217,19 +250,36 @@ endif
 ################################################################################################################################
 # Build targets definitions begin.
 
-exes := tests benchmarks benchmarks_min example
+exes.ftlc := benchmarks_min # ftlc cannot build benchmarks yet.
+exes := tests example $(or ${exes.${toolset_family}},benchmarks_min benchmarks)
+
 test_exes := example tests
+
+################################################################################################################################
 
 example_src := example.cc
 
+################################################################################################################################
+
 tests_src := tests.cc
-${build_dir}/tests.o : cppflags += -DBOOST_TEST_DYN_LINK=1
-${build_dir}/tests :   ldlibs += -lboost_unit_test_framework
+
+# ftlc compiles header-only Boost.Test, with the following work-arounds for ftlc-0.4.28:
+tests.boost_patched.ftlc := $(patsubst %,${build_dir}/include_patched/boost/test/utils/%.hpp,named_params class_properties)
+tests.cppflags.ftlc := -I${build_dir}/include_patched -DBOOST_NO_CXX11_{NOEXCEPT,UNIFIED_INITIALIZATION_SYNTAX} -DSI_TIMER=-2 -D_POSIX_SPIN_LOCKS=200809L -DBOOST_TEST_MODULE=atomic_queue -include boost/test/included/unit_test.hpp
+tests.ldlibs.ftlc := -pthread
+
+${build_dir}/$(call compiled,tests) : private cppflags += $(or ${tests.cppflags.${toolset_family}},-DBOOST_TEST_DYN_LINK=1)
+${build_dir}/$(call compiled,tests) : ${tests.boost_patched.${toolset_family}}
+${build_dir}/tests : private ldlibs += $(or ${tests.ldlibs.${toolset_family}},-lboost_unit_test_framework)
+
+################################################################################################################################
 
 benchmarks_src := benchmarks.cc cpu_base_frequency.cc huge_pages.cc
-${build_dir}/benchmarks.o : cppflags += ${cppflags.tbb} ${cppflags.moodycamel} ${cppflags.xenium} ${cppflags.SPSCQueue}
-${build_dir}/benchmarks.o : cxxflags += -std=c++17 ${cxxflags.tbb} ${cxxflags.moodycamel} ${cxxflags.xenium} ${cxxflags.SPSCQueue} # benchmarks.cc uses c++17 features.
-${build_dir}/benchmarks   : private ldlibs += ${ldlibs.tbb} ${ldlibs.moodycamel} ${ldlibs.xenium} -ldl
+${build_dir}/$(call compiled,benchmarks) : private cppflags += ${cppflags.tbb} ${cppflags.moodycamel} ${cppflags.xenium} ${cppflags.SPSCQueue}
+${build_dir}/$(call compiled,benchmarks) : private cxxflags += ${cxxflags.tbb} ${cxxflags.moodycamel} ${cxxflags.xenium} ${cxxflags.SPSCQueue}
+${build_dir}/benchmarks : private ldlibs += ${ldlibs.tbb} ${ldlibs.moodycamel} ${ldlibs.xenium} -ldl
+
+################################################################################################################################
 
 benchmarks_min_src := benchmarks_min.cc cpu_base_frequency.cc huge_pages.cc
 ${build_dir}/benchmarks_min : private ldlibs += -ldl
@@ -240,19 +290,41 @@ ${build_dir}/benchmarks_min : private ldlibs += -ldl
 
 all : ${exes}
 
+${exes} : % : ${build_dir}/%
+.PHONY : ${exes}
+
 auto_generated_header_d :=
+
+################################################################################################################################
+
+ifdef direct_exe
+
+# One compiler invocation with all the sources produces the executable and one .d file for all the sources.
+${exes:%=${build_dir}/%} : ${build_dir}/% : ${recompile} ${relink} | $$(dir $$@)
+	${J}$(call strip2,${COMPILE.EXE})
+
+define EXE_TARGET
+${build_dir}/${1} : $(patsubst %.cc,src/%.cc,${${1}_src})
+auto_generated_header_d += ${build_dir}/${1}.d
+endef
+
+else
+
+# Link .o files into an executable.
+${exes:%=${build_dir}/%} : ${build_dir}/% : ${relink} | $$(dir $$@)
+	${J}$(call strip2,${LINK.EXE})
 
 define EXE_TARGET
 ${build_dir}/${1} : $(patsubst %.cc,${build_dir}/%.o,${${1}_src})
 auto_generated_header_d += $(patsubst %.cc,${build_dir}/%.d,${${1}_src})
 endef
+
+endif # direct_exe
+
 $(foreach exe,${exes},$(eval $(call EXE_TARGET,${exe})))
-${exes} : % : ${build_dir}/%
-.PHONY : ${exes}
 # for t in gcc gcc clang clang; do make -C ~/src/atomic_queue -rj$(($(nproc)/2)) BUILD=debug TOOLSET=$t; done
 
-${exes:%=${build_dir}/%} : ${build_dir}/% : ${relink} | $$(dir $$@)
-	${J}$(call strip2,${LINK.EXE})
+################################################################################################################################
 
 ${build_dir}/%.so : cxxflags += -fPIC
 ${build_dir}/%.so : ${relink} | $$(dir $$@)
@@ -278,25 +350,47 @@ ${relink} : private print := printf "%s\n" $(call strip2,$(call ver,${LD}) ${ldf
 ${recompile} ${relink} : ${build_dir}/.make/% : $$(shell /bin/cmp --quiet $$@ <($${print}) || echo update_env_txt) | $$(dir $$@)
 	${print} > $@
 
+# For ftlc, create Boost symlink prior to compiling anything.
+${recompile} : | ${boost_symlink.${toolset_family}}
+${build_dir}/include/boost : | $$(dir $$@)
+	ln -sfn /usr/include/boost $@
+
+${build_dir}/include_patched/boost/test/utils/%.hpp : /usr/include/boost/test/utils/%.hpp scripts/ftlc_boost_test.sed | $$(dir $$@)
+	sed -E -f scripts/ftlc_boost_test.sed $< > $@
+
 # cd ~/src/atomic_queue; make -r clean; set -x; make -rj8; make -rj8; make -rj8 CPPFLAGS=-DXYZ=1; make -rj8 CPPFLAGS=-DXYZ=1; make -rj8; make -rj8; make -rj8 LDLIBS=-lrt; make -rj8 LDLIBS=-lrt; make -rj8; make -rj8
 
 ################################################################################################################################
 
 new_filename = $(shell date "+${TAG}.%Y%m%dT%H%M%S.${TOOLSET}.$$(nproc)")
 
-results/%.txt : ${build_dir}/benchmarks | $$(dir $$@)
-	{ for((i=1;i<=${N};++i)); do printf "\n%(%F %T)T [$$i/${N}] "; ${chrt_fifo} time -f '${TIME}' $<; echo; done; } |& tee -i $@
+define run_benchmarks_cmd
+{ for((i=1;i<=${N};++i)); do printf "\n%(%F %T)T [$$i/${N}] "; ${chrt_fifo} time -f '${TIME}' $<; echo; done; } |& tee -i $@
+endef
+
+define log_result_path
+@printf "%(%F %T)T $@ saved \e[32m$(abspath $<)\e[0m\n\n"
+endef
+
+results/benchmarks.%.txt : ${build_dir}/benchmarks | $$(dir $$@)
+	${run_benchmarks_cmd}
+
+results/benchmarks_min.%.txt : ${build_dir}/benchmarks_min | $$(dir $$@)
+	${run_benchmarks_cmd}
 
 perf/%.txt : ${build_dir}/benchmarks | $$(dir $$@)
 	{ printf "\n%(%F %T)T "; ${chrt_fifo} perf stat -dd $< ; echo; } |& tee -i $@
 
 .PRECIOUS : perf/%.txt results/%.txt # Don't delete these on error.
 
-run_benchmarks_n : results/$${new_filename}.${N}.txt
-	@printf "%(%F %T)T $@ saved \e[32m$(abspath $<)\e[0m\n\n"
+run_benchmarks_n : results/benchmarks.$${new_filename}.${N}.txt
+	${log_result_path}
+
+run_benchmarks_min_n : results/benchmarks_min.$${new_filename}.${N}.txt
+	${log_result_path}
 
 run_benchmarks_perf : perf/$${new_filename}.txt
-	@printf "%(%F %T)T $@ saved \e[32m$(abspath $<)\e[0m\n\n"
+	${log_result_path}
 
 run_benchmarks_min_quick : ${build_dir}/benchmarks_min
 	@echo -n "$@ "; set -x; AQB=1 ${chrt_fifo} taskset -c 4-7 time -f '${TIME}' $<
@@ -342,10 +436,7 @@ versions:
 	-@${MAKE} --version | ${head1}
 	-@${CXX} --version | ${head1}
 
-${build_dir}/.make/ perf/ results/ :
-	mkdir -p $@
-
-${build_dir}/ : | ${build_dir}/.make/ ;
+${build_dir}/ : | ${build_dir}/.make/ ; # The prerequisite creates the target here.
 
 env2 : env
 
@@ -355,9 +446,9 @@ asm_throughput : private symbol_regex = '::throughput_(consumer|producer).+atomi
 asm_latency : private symbol_regex = '::ping_pong_(receiver|sender).+atomic_queue::AtomicQueue[B]?[2]?<'
 asm_tests : private symbol_regex = 'q_was_size'
 
-asm_throughput.o := ${build_dir}/benchmarks.o
-asm_latency.o := ${build_dir}/benchmarks.o
-asm_tests.o := ${build_dir}/tests.o
+asm_throughput.o := ${build_dir}/$(call compiled,benchmarks)
+asm_latency.o := ${build_dir}/$(call compiled,benchmarks)
+asm_tests.o := ${build_dir}/$(call compiled,tests)
 
 util_sh := scripts/util.sh
 asm_% : $${$$@.o} ${util_sh} $$(if $${symbol_regex},force,$$(error $$@ is not defined))
@@ -382,7 +473,7 @@ endif # Not cleanining.
 
 ################################################################################################################################
 
-${BUILD_ROOT}/ :
+%/ :
 	mkdir -p $@
 
 env :

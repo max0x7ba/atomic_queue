@@ -46,6 +46,7 @@ jobs:
           - { os: ubuntu-24.04-arm, toolset: clang, std: c++20 }
           - { os: ubuntu-26.04-arm, toolset: clang, std: c++14 }
           - { os: ubuntu-26.04-arm, toolset: clang, std: c++23 }
+          - { os: ubuntu-26.04,     toolset: ftlc,  std: c++23 }
 
     name: ${{ matrix.toolset }}, ${{ matrix.std }}, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -66,6 +67,12 @@ jobs:
         sudo apt-get update
         sudo apt-get install --yes -qq libboost-test-dev
 
+    - name: Install FTLC
+      if: ${{ matrix.toolset == 'ftlc' }}
+      run: |
+        curl -fsSL https://ftlc.sh | bash
+        echo "$HOME/.ftlc/bin" >> "$GITHUB_PATH"
+
     - name: Environment info
       run: |
         ${{ env.make }} env
@@ -82,6 +89,7 @@ jobs:
       run: ${{ env.make }} -j${{ env.n_proc }} BUILD=sanitize2 run_ci
 
     - name: Unit-test with thread sanitizer
+      if: ${{ matrix.toolset != 'ftlc' }} # ftlc doesn't support -fsanitize=thread.
       run: ${{ env.make }} -j${{ env.n_proc }} BUILD=sanitize run_ci
 
     - name: Benchmark
