@@ -57,8 +57,12 @@ struct CapacityArgAdaptor : Queue {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+template<class T> typename T::ProducerCache producer_cache_of_(int);
+template<class T> NoContext producer_cache_of_(long);
+template<class T> using ProducerCacheOf = decltype(producer_cache_of_<T>(0));
+
 template<class Queue>
-struct RetryDecorator : Queue {
+struct RetryDecoratorBase : Queue {
     using T = typename Queue::value_type;
 
     using Queue::Queue;
@@ -74,6 +78,42 @@ struct RetryDecorator : Queue {
             spin_loop_pause();
         return element;
     }
+};
+
+template<class Queue, class = ProducerCacheOf<Queue>>
+struct RetryDecorator : RetryDecoratorBase<Queue> {
+    using T = typename Queue::value_type;
+
+    using RetryDecoratorBase<Queue>::RetryDecoratorBase;
+
+    struct Producer {
+        typename Queue::ProducerCache cache_;
+
+        ATOMIC_QUEUE_INLINE constexpr Producer(RetryDecorator const&) noexcept {}
+
+        ATOMIC_QUEUE_INLINE void push(RetryDecorator& q, T element) noexcept {
+            while(ATOMIC_QUEUE_UNLIKELY(!q.try_push(element, cache_)))
+                spin_loop_pause();
+        }
+    };
+
+    struct Consumer {
+        typename Queue::ConsumerCache cache_;
+
+        ATOMIC_QUEUE_INLINE constexpr Consumer(RetryDecorator const&) noexcept {}
+
+        ATOMIC_QUEUE_INLINE T pop(RetryDecorator& q) noexcept {
+            T element;
+            while(ATOMIC_QUEUE_UNLIKELY(!q.try_pop(element, cache_)))
+                spin_loop_pause();
+            return element;
+        }
+    };
+};
+
+template<class Queue>
+struct RetryDecorator<Queue, NoContext> : RetryDecoratorBase<Queue> {
+    using RetryDecoratorBase<Queue>::RetryDecoratorBase;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

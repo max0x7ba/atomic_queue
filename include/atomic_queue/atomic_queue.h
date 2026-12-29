@@ -385,7 +385,49 @@ struct CounterType<AtomicQueue2<T, CAPACITY, MINIMIZE_CONTENTION, MAXIMIZE_THROU
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// Thread-owned peer index cache for try_push/try_pop. Holds a single 64-bit upper bound (beg + capacity for producers,
+// end for consumers); valid iff idx is in [limit_ - cap, limit_ - 1] mod 2^64. Initial limit_ == 0 always misses for
+// all 32-bit counters and for 64-bit counters below UINT64_MAX - cap + 1.
+template<bool>
+class IndexCache {
+    u64 limit_ = 0;
+
+    template<class> friend class atomic_queue::AtomicQueueCommon;
+
+    ATOMIC_QUEUE_INLINE bool valid(u64 idx, unsigned cap) const noexcept {
+#if ATOMIC_QUEUE_HAS_BUILTIN(__builtin_add_overflow) || (defined(__GNUC__) && __GNUC__ >= 5)
+        u64 tmp;
+        return __builtin_add_overflow(idx - limit_, u64{cap}, &tmp);
+#else
+        return idx - limit_ + cap < cap;
+#endif
+    }
+
+    ATOMIC_QUEUE_INLINE void set_limit(u64 limit) noexcept {
+        limit_ = limit;
+    }
+
+public:
+    ATOMIC_QUEUE_INLINE constexpr IndexCache() noexcept = default;
+
+    ATOMIC_QUEUE_INLINE void reset() noexcept {
+        limit_ = 0;
+    }
+};
+
+struct NoCache {
+    ATOMIC_QUEUE_SINLINE constexpr bool valid(u64, unsigned) noexcept { return false; }
+    ATOMIC_QUEUE_SINLINE constexpr void set_limit(u64) noexcept {}
+};
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
 } // details
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+using ProducerCache = details::IndexCache<true>;
+using ConsumerCache = details::IndexCache<false>;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -526,45 +568,74 @@ protected:
         state.store(STORED, R);
     }
 
+    template<bool IS_PUSH, class Cache>
+    ATOMIC_QUEUE_INLINE bool try_reserve_(Counter& own, Cache& cache) noexcept {
+        auto& own_counter = IS_PUSH ? end_ : beg_;
+        auto const& peer_counter = IS_PUSH ? beg_ : end_;
+        own = own_counter.load(X);
+        for(;;) {
+            auto const cap = capacity();
+            if(ATOMIC_QUEUE_UNLIKELY(!cache.valid(own, cap))) {
+                auto const peer = peer_counter.load(X);
+                if(ATOMIC_QUEUE_UNLIKELY(IS_PUSH ? as_signed(own - peer) >= as_signed(cap) : as_signed(peer - own) <= 0))
+                    return false;
+                cache.set_limit(details::u64{peer} + (IS_PUSH ? cap : 0u));
+            }
+            if(Derived::spsc_) {
+                own_counter.store(own + 1, X);
+                return true;
+            }
+            if(ATOMIC_QUEUE_LIKELY(own_counter.compare_exchange_weak(own, own + 1, X, X))) // This loop is not FIFO.
+                return true;
+        }
+    }
+
+    template<class T, class Cache>
+    ATOMIC_QUEUE_INLINE bool try_push_(T&& element, Cache& cache) noexcept {
+        Counter end;
+        if(ATOMIC_QUEUE_UNLIKELY(!try_reserve_<true>(end, cache)))
+            return false;
+        downcast().do_push(std::forward<T>(element), end);
+        return true;
+    }
+
+    template<class T, class Cache>
+    ATOMIC_QUEUE_INLINE bool try_pop_(T& element, Cache& cache) noexcept {
+        Counter beg;
+        if(ATOMIC_QUEUE_UNLIKELY(!try_reserve_<false>(beg, cache)))
+            return false;
+        element = downcast().do_pop(beg);
+        return true;
+    }
+
 public:
+    using ProducerCache = atomic_queue::ProducerCache;
+    using ConsumerCache = atomic_queue::ConsumerCache;
+
     template<class T>
     ATOMIC_QUEUE_NODISCARD
     ATOMIC_QUEUE_INLINE bool try_push(T&& element) noexcept {
-        auto end = end_.load(X);
-        if(Derived::spsc_) {
-            if(ATOMIC_QUEUE_UNLIKELY(as_signed(end - beg_.load(X)) >= as_signed(capacity())))
-                return false;
-            end_.store(end + 1, X);
-        }
-        else {
-            do {
-                if(ATOMIC_QUEUE_UNLIKELY(as_signed(end - beg_.load(X)) >= as_signed(capacity())))
-                    return false;
-            } while(ATOMIC_QUEUE_UNLIKELY(!end_.compare_exchange_weak(end, end + 1, X, X))); // This loop is not FIFO.
-        }
+        details::NoCache no_cache;
+        return try_push_(std::forward<T>(element), no_cache);
+    }
 
-        downcast().do_push(std::forward<T>(element), end);
-        return true;
+    template<class T>
+    ATOMIC_QUEUE_NODISCARD
+    ATOMIC_QUEUE_INLINE bool try_push(T&& element, ProducerCache& cache) noexcept {
+        return try_push_(std::forward<T>(element), cache);
     }
 
     template<class T>
     ATOMIC_QUEUE_NODISCARD
     ATOMIC_QUEUE_INLINE bool try_pop(T& element) noexcept {
-        auto beg = beg_.load(X);
-        if(Derived::spsc_) {
-            if(ATOMIC_QUEUE_UNLIKELY(as_signed(end_.load(X) - beg) <= 0))
-                return false;
-            beg_.store(beg + 1, X);
-        }
-        else {
-            do {
-                if(ATOMIC_QUEUE_UNLIKELY(as_signed(end_.load(X) - beg) <= 0))
-                    return false;
-            } while(ATOMIC_QUEUE_UNLIKELY(!beg_.compare_exchange_weak(beg, beg + 1, X, X))); // This loop is not FIFO.
-        }
+        details::NoCache no_cache;
+        return try_pop_(element, no_cache);
+    }
 
-        element = downcast().do_pop(beg);
-        return true;
+    template<class T>
+    ATOMIC_QUEUE_NODISCARD
+    ATOMIC_QUEUE_INLINE bool try_pop(T& element, ConsumerCache& cache) noexcept {
+        return try_pop_(element, cache);
     }
 
     template<class T>
