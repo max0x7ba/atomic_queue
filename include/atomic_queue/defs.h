@@ -56,12 +56,6 @@
 #   define ATOMIC_QUEUE_NODISCARD
 #endif
 
-#ifdef __has_builtin
-#   define ATOMIC_QUEUE_HAS_BUILTIN(x) __has_builtin(x)
-#else
-#   define ATOMIC_QUEUE_HAS_BUILTIN(x) 0
-#endif
-
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #define ATOMIC_QUEUE_SINLINE static ATOMIC_QUEUE_INLINE

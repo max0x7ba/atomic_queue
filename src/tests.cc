@@ -433,17 +433,17 @@ void check_counter_wraparound() {
     }
     {
         CounterWraparound<Queue> q;
-        ProducerCache pcache;
-        ConsumerCache ccache;
+        auto pcache = q.producer_cache();
+        auto ccache = q.consumer_cache();
         auto const capacity = q.capacity();
         unsigned pushed = 0, popped = 0;
         for(unsigned i = 0; i < 3 * capacity; ++i) {
-            while(q.try_push(++pushed, pcache)) // Must not block across wraparound with cached peer indices.
+            while(pcache.try_push(q, ++pushed)) // Must not block across wraparound with cached peer indices.
                 ;
             --pushed;
             BOOST_CHECK_EQUAL(q.was_size(), capacity);
             unsigned element = 0;
-            BOOST_CHECK(q.try_pop(element, ccache));
+            BOOST_CHECK(ccache.try_pop(q, element));
             BOOST_CHECK_EQUAL(element, ++popped);
         }
     }
@@ -478,62 +478,84 @@ struct CounterAccess : Queue {
     }
 };
 
+template<class Cache, class Queue, class T>
+auto can_cache_try_push_(int) -> decltype(void(std::declval<Cache&>().try_push(std::declval<Queue&>(), std::declval<T>())), std::true_type{});
+template<class, class, class>
+std::false_type can_cache_try_push_(long);
+
+template<class Cache, class Queue, class T>
+auto can_cache_try_pop_(int) -> decltype(void(std::declval<Cache&>().try_pop(std::declval<Queue&>(), std::declval<T&>())), std::true_type{});
+template<class, class, class>
+std::false_type can_cache_try_pop_(long);
+
 template<class Queue>
 void check_index_cache_mixed_and_edges(uint64_t const* offsets, size_t n_offsets) {
-    // 1. Fresh caches at every boundary offset must miss on empty queue and work across fill/drain.
+    // 1. Fresh caches created at every boundary offset must miss on empty queue and work across fill/drain.
     for(size_t oi = 0; oi < n_offsets; ++oi) {
         CounterAccess<Queue> q;
         auto const capacity = q.capacity();
         q.set_counters(offsets[oi], offsets[oi]);
-        ProducerCache fresh_p;
-        ConsumerCache fresh_c;
+        auto fresh_p = q.producer_cache();
+        auto fresh_c = q.consumer_cache();
         unsigned element = 0;
-        BOOST_CHECK(!q.try_pop(element, fresh_c));
+        BOOST_CHECK(!fresh_c.try_pop(q, element));
         for(unsigned i = 1; i <= capacity; ++i)
-            BOOST_CHECK(q.try_push(i, fresh_p));
-        BOOST_CHECK(!q.try_push(capacity + 1u, fresh_p));
+            BOOST_CHECK(fresh_p.try_push(q, i));
+        BOOST_CHECK(!fresh_p.try_push(q, capacity + 1u));
         for(unsigned i = 1; i <= capacity; ++i) {
-            BOOST_CHECK(q.try_pop(element, fresh_c));
+            BOOST_CHECK(fresh_c.try_pop(q, element));
             BOOST_CHECK_EQUAL(element, i);
         }
-        BOOST_CHECK(!q.try_pop(element, fresh_c));
+        BOOST_CHECK(!fresh_c.try_pop(q, element));
+
+        // Caches created on a pre-populated (partial and full) queue must observe existing elements/space.
+        for(unsigned i = 1; i <= capacity; ++i)
+            BOOST_CHECK(q.try_push(i));
+        auto full_p = q.producer_cache();
+        auto full_c = q.consumer_cache();
+        BOOST_CHECK(!q.try_push(capacity + 1u, full_p));
+        for(unsigned i = 1; i <= capacity; ++i) {
+            BOOST_CHECK(q.try_pop(element, full_c));
+            BOOST_CHECK_EQUAL(element, i);
+        }
+        BOOST_CHECK(!q.try_pop(element, full_c));
     }
 
     // 2. Populated caches remain safe across strictly forward blocking jumps (2^31+1 and 2^32 wraparound).
     {
         CounterAccess<Queue> q;
         auto const capacity = q.capacity();
-        ProducerCache pcache;
-        ConsumerCache ccache;
+        auto pcache = q.producer_cache();
+        auto ccache = q.consumer_cache();
         unsigned element = 0;
 
-        BOOST_CHECK(!q.try_pop(element, ccache));
-        BOOST_CHECK(q.try_push(1u, pcache));
-        BOOST_CHECK(q.try_pop(element, ccache));
+        BOOST_CHECK(!ccache.try_pop(q, element));
+        BOOST_CHECK(pcache.try_push(q, 1u));
+        BOOST_CHECK(ccache.try_pop(q, element));
         BOOST_CHECK_EQUAL(element, 1u);
-        BOOST_CHECK(!q.try_pop(element, ccache));
+        BOOST_CHECK(!ccache.try_pop(q, element));
 
         uint64_t const jumps[] = {0x80000001u, uint64_t{~0u} - capacity - 1u};
         for(uint64_t offset : jumps) {
             q.set_counters(offset, offset);
-            BOOST_CHECK(!q.try_pop(element, ccache));
+            BOOST_CHECK(!ccache.try_pop(q, element));
 
             // Blocking push/pop followed by cached try_pop on empty must fail (never spin).
             q.push(2u);
             BOOST_CHECK_EQUAL(q.pop(), 2u);
-            BOOST_CHECK(!q.try_pop(element, ccache));
+            BOOST_CHECK(!ccache.try_pop(q, element));
 
             // Fill via blocking push, then cached try_push must fail (never spin).
             for(unsigned i = 1; i <= capacity; ++i)
                 q.push(i);
-            BOOST_CHECK(!q.try_push(capacity + 1u, pcache));
+            BOOST_CHECK(!pcache.try_push(q, capacity + 1u));
 
             // Drain via cached try_pop and verify FIFO order.
             for(unsigned i = 1; i <= capacity; ++i) {
-                BOOST_CHECK(q.try_pop(element, ccache));
+                BOOST_CHECK(ccache.try_pop(q, element));
                 BOOST_CHECK_EQUAL(element, i);
             }
-            BOOST_CHECK(!q.try_pop(element, ccache));
+            BOOST_CHECK(!ccache.try_pop(q, element));
         }
     }
 
@@ -541,35 +563,65 @@ void check_index_cache_mixed_and_edges(uint64_t const* offsets, size_t n_offsets
     {
         CounterAccess<Queue> q2;
         auto const capacity = q2.capacity();
-        ProducerCache p2;
-        ConsumerCache c2;
+        auto p2 = q2.producer_cache();
+        auto c2 = q2.consumer_cache();
         unsigned element = 0;
         q2.set_counters(100u, 102u); // 2 waiting optimist consumers (beg > end).
-        BOOST_CHECK(!q2.try_pop(element, c2));
-        BOOST_CHECK(q2.try_push(77u, p2)); // Must succeed (not full), writes slot 100.
+        BOOST_CHECK(!c2.try_pop(q2, element));
+        BOOST_CHECK(p2.try_push(q2, 77u)); // Must succeed (not full), writes slot 100.
         q2.set_counters(101u, 100u); // Reclaim slot 100 cleanly.
-        c2.reset();
-        BOOST_CHECK(q2.try_pop(element, c2));
+        c2 = q2.consumer_cache();
+        BOOST_CHECK(c2.try_pop(q2, element));
         BOOST_CHECK_EQUAL(element, 77u);
-        BOOST_CHECK(!q2.try_pop(element, c2));
+        BOOST_CHECK(!c2.try_pop(q2, element));
 
         q2.set_counters(101u + capacity + 2u, 101u); // 2 waiting optimist producers (end - beg > cap).
-        BOOST_CHECK(!q2.try_push(99u, p2));
+        BOOST_CHECK(!p2.try_push(q2, 99u));
         q2.set_counters(101u, 101u);
-        p2.reset();
-        c2.reset();
-        BOOST_CHECK(q2.try_push(55u, p2));
-        BOOST_CHECK(q2.try_pop(element, c2));
+        p2 = q2.producer_cache();
+        c2 = q2.consumer_cache();
+        BOOST_CHECK(p2.try_push(q2, 55u));
+        BOOST_CHECK(c2.try_pop(q2, element));
         BOOST_CHECK_EQUAL(element, 55u);
     }
 }
 
 BOOST_AUTO_TEST_CASE(index_cache_edge_cases, *boost::unit_test::timeout(10)) {
-    static_assert(sizeof(ProducerCache) == sizeof(uint64_t), "ProducerCache must be 8 bytes.");
-    static_assert(sizeof(ConsumerCache) == sizeof(uint64_t), "ConsumerCache must be 8 bytes.");
-    static_assert(std::is_trivially_copyable<ProducerCache>::value, "ProducerCache must be trivially copyable.");
-    static_assert(std::is_trivially_copyable<ConsumerCache>::value, "ConsumerCache must be trivially copyable.");
-    static_assert(!std::is_same<ProducerCache, ConsumerCache>::value, "ProducerCache and ConsumerCache must be distinct types.");
+    using Q32 = AtomicQueue<unsigned, 4, 0u, false, false, false, true>;
+    using Q64 = AtomicQueue<unsigned, 5, 0u, false, false, false, true>;
+
+    static_assert(sizeof(Q32::ProducerCache) == sizeof(unsigned), "32-bit ProducerCache must be 4 bytes.");
+    static_assert(sizeof(Q32::ConsumerCache) == sizeof(unsigned), "32-bit ConsumerCache must be 4 bytes.");
+    static_assert(sizeof(Q64::ProducerCache) == sizeof(uint64_t), "64-bit ProducerCache must be 8 bytes.");
+    static_assert(sizeof(Q64::ConsumerCache) == sizeof(uint64_t), "64-bit ConsumerCache must be 8 bytes.");
+
+    static_assert(!std::is_default_constructible<Q32::ProducerCache>::value, "ProducerCache must not be default constructible.");
+    static_assert(!std::is_default_constructible<Q32::ConsumerCache>::value, "ConsumerCache must not be default constructible.");
+    static_assert(!std::is_default_constructible<Q64::ProducerCache>::value, "ProducerCache must not be default constructible.");
+    static_assert(!std::is_default_constructible<Q64::ConsumerCache>::value, "ConsumerCache must not be default constructible.");
+
+    static_assert(std::is_trivially_copyable<Q32::ProducerCache>::value, "ProducerCache must be trivially copyable.");
+    static_assert(std::is_trivially_copyable<Q32::ConsumerCache>::value, "ConsumerCache must be trivially copyable.");
+    static_assert(std::is_trivially_copyable<Q64::ProducerCache>::value, "ProducerCache must be trivially copyable.");
+    static_assert(std::is_trivially_copyable<Q64::ConsumerCache>::value, "ConsumerCache must be trivially copyable.");
+
+    static_assert(!std::is_same<Q32::ProducerCache, Q32::ConsumerCache>::value, "ProducerCache and ConsumerCache must be distinct.");
+    static_assert(!std::is_same<Q32::ProducerCache, Q64::ProducerCache>::value, "32-bit and 64-bit caches must be distinct.");
+
+    static_assert(decltype(can_cache_try_push_<Q32::ProducerCache, Q32, unsigned>(0))::value, "");
+    static_assert(!decltype(can_cache_try_pop_<Q32::ProducerCache, Q32, unsigned>(0))::value, "");
+    static_assert(decltype(can_cache_try_pop_<Q32::ConsumerCache, Q32, unsigned>(0))::value, "");
+    static_assert(!decltype(can_cache_try_push_<Q32::ConsumerCache, Q32, unsigned>(0))::value, "");
+    static_assert(!decltype(can_cache_try_push_<Q32::ProducerCache, Q64, unsigned>(0))::value, "");
+    static_assert(!decltype(can_cache_try_pop_<Q64::ConsumerCache, Q32, unsigned>(0))::value, "");
+
+    static_assert(std::is_base_of<NoToken, ProducerOf<Q32>>::value, "Optimist queue must not use cached try_push.");
+    static_assert(!std::is_base_of<NoToken, ProducerOf<RetryDecorator<Q32>>>::value, "RetryDecorator<AtomicQueue> must use IndexCache.");
+    static_assert(!std::is_base_of<NoToken, ConsumerOf<RetryDecorator<Q32>>>::value, "RetryDecorator<AtomicQueue> must use IndexCache.");
+#ifdef ATOMIC_QUEUE_TEST_MUTEX
+    static_assert(std::is_base_of<NoToken, ProducerOf<RetryDecorator<AtomicQueueMutex<unsigned, 4, std::mutex>>>>::value, "");
+    static_assert(std::is_base_of<NoToken, ConsumerOf<RetryDecorator<AtomicQueueMutex<unsigned, 4, std::mutex>>>>::value, "");
+#endif
 
     uint64_t const offsets32[] = {0u, 0x7FFFFFFCu, 0x80000001u, 0xFFFFFFFCu, 0xFFFFFFFFu};
     check_index_cache_mixed_and_edges<AtomicQueue<unsigned, 1, 0u, false, false, false, true>>(offsets32, 5);
@@ -592,21 +644,29 @@ BOOST_AUTO_TEST_CASE(index_cache_edge_cases, *boost::unit_test::timeout(10)) {
     {
         CounterAccess<AtomicQueue<unsigned, 5, 0u, false, false, false, true>> q;
         q.set_counters(~uint64_t{0} - q.capacity(), ~uint64_t{0} - q.capacity());
-        ConsumerCache fresh_c;
+        auto fresh_c = q.consumer_cache();
         unsigned element = 0;
-        BOOST_CHECK(!q.try_pop(element, fresh_c));
+        BOOST_CHECK(!fresh_c.try_pop(q, element));
     }
 
-    // Move-only elements with cached try_push / try_pop.
+    // Move-only elements with both cache.try_push/try_pop and queue.try_push/try_pop overloads.
     AtomicQueue2<std::unique_ptr<int>, 4> mq;
-    ProducerCache pcache;
-    ConsumerCache ccache;
+    auto pcache = mq.producer_cache();
+    auto ccache = mq.consumer_cache();
     std::unique_ptr<int> p{new int{42}};
+    BOOST_REQUIRE(pcache.try_push(mq, std::move(p)));
+    BOOST_CHECK(!p);
+    BOOST_REQUIRE(ccache.try_pop(mq, p));
+    BOOST_REQUIRE(p.get());
+    BOOST_CHECK_EQUAL(*p, 42);
+    BOOST_CHECK(!ccache.try_pop(mq, p));
+
+    p.reset(new int{99});
     BOOST_REQUIRE(mq.try_push(std::move(p), pcache));
     BOOST_CHECK(!p);
     BOOST_REQUIRE(mq.try_pop(p, ccache));
     BOOST_REQUIRE(p.get());
-    BOOST_CHECK_EQUAL(*p, 42);
+    BOOST_CHECK_EQUAL(*p, 99);
     BOOST_CHECK(!mq.try_pop(p, ccache));
 }
 
