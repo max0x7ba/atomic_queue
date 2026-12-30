@@ -5,6 +5,7 @@
 #include "atomic_queue/defs.h"
 
 #include <utility>
+#include <type_traits>
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -40,6 +41,7 @@ struct NoToken {
 
 template<class T> typename T::Producer producer_of_(int);
 template<class T> NoToken producer_of_(long);
+
 template<class T, class = void>
 struct ProducerOf : decltype(producer_of_<T>(1)) {
     using Base = decltype(producer_of_<T>(1));
@@ -48,6 +50,7 @@ struct ProducerOf : decltype(producer_of_<T>(1)) {
 
 template<class T> typename T::Consumer consumer_of_(int);
 template<class T> NoToken consumer_of_(long);
+
 template<class T, class = void>
 struct ConsumerOf : decltype(consumer_of_<T>(1)) {
     using Base = decltype(consumer_of_<T>(1));
@@ -84,12 +87,16 @@ struct RetryDecorator : Queue {
     }
 };
 
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Use the index cache in MPMC benchmarks only.
+
 template<class Queue>
-struct ProducerOf<RetryDecorator<Queue>, decltype(void(std::declval<Queue const&>().producer_cache()))> {
+struct ProducerOf<RetryDecorator<Queue>, std::enable_if_t<!Type<Queue>::type::is_spsc()>> {
     typename Queue::ProducerCache cache_;
 
     ATOMIC_QUEUE_INLINE ProducerOf(Queue const& q) noexcept
-        : cache_(q.producer_cache())
+        : cache_(q)
     {}
 
     template<class T>
@@ -100,11 +107,11 @@ struct ProducerOf<RetryDecorator<Queue>, decltype(void(std::declval<Queue const&
 };
 
 template<class Queue>
-struct ConsumerOf<RetryDecorator<Queue>, decltype(void(std::declval<Queue const&>().consumer_cache()))> {
+struct ConsumerOf<RetryDecorator<Queue>, std::enable_if_t<!Type<Queue>::type::is_spsc()>> {
     typename Queue::ConsumerCache cache_;
 
     ATOMIC_QUEUE_INLINE ConsumerOf(Queue const& q) noexcept
-        : cache_(q.consumer_cache())
+        : cache_(q)
     {}
 
     ATOMIC_QUEUE_INLINE auto pop(Queue& q) noexcept {

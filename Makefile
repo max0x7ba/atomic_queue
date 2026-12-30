@@ -2,7 +2,10 @@
 
 # Usage examples (assuming this directory is ~/src/atomic_queue):
 #
-#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 run_tests
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 all run_tests
+#
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=ftlc all run_tests
+#   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=ftlc run_benchmarks_ci
 #
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_ci
 #   /bin/time make -C ~/src/atomic_queue -Rj$(($(nproc)/2)) T=1 TOOLSET=gcc-14 run_benchmarks_quick

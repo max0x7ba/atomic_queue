@@ -389,22 +389,18 @@ struct CounterType<AtomicQueue2<T, CAPACITY, MINIMIZE_CONTENTION, MAXIMIZE_THROU
 // Thread-owned peer index cache for try_push/try_pop. Stores the lower bound of the cached valid index window
 // [cached_, cached_ + cap - 1] mod 2^W (beg for producers, end - cap for consumers), initialized from the queue's
 // current peer counter by AtomicQueueCommon::producer_cache()/consumer_cache().
-template<class Counter, bool IS_PUSH>
-class IndexCache {
+template<class Counter>
+struct IndexCache {
     Counter cached_;
 
-    template<class> friend class atomic_queue::AtomicQueueCommon;
+    template<bool IS_PUSH, class Queue>
+    ATOMIC_QUEUE_INLINE bool try_reserve(Queue& q, Counter& own) noexcept {
+        auto const cap = q.capacity();
 
-    ATOMIC_QUEUE_INLINE explicit constexpr IndexCache(Counter cached) noexcept
-        : cached_(cached)
-    {}
-
-    template<class Derived>
-    ATOMIC_QUEUE_INLINE bool try_reserve_(AtomicQueueCommon<Derived>& q, Counter& own) noexcept {
         auto& own_counter = IS_PUSH ? q.end_ : q.beg_;
         auto const& peer_counter = IS_PUSH ? q.beg_ : q.end_;
         own = own_counter.load(X);
-        auto const cap = q.capacity();
+
         for(;;) {
             if(ATOMIC_QUEUE_UNLIKELY(own - cached_ >= cap)) {
                 auto const peer = peer_counter.load(X);
@@ -412,44 +408,16 @@ class IndexCache {
                     return false;
                 cached_ = IS_PUSH ? peer : peer - cap;
             }
+
             if(q.is_spsc()) {
                 own_counter.store(own + 1, X);
                 return true;
             }
-            if(ATOMIC_QUEUE_LIKELY(own_counter.compare_exchange_weak(own, own + 1, X, X))) // This loop is not FIFO.
-                return true;
+            else { // This loop is not FIFO.
+                if(ATOMIC_QUEUE_LIKELY(own_counter.compare_exchange_weak(own, own + 1, X, X)))
+                    return true;
+            }
         }
-    }
-
-public:
-    template<
-        class Derived,
-        class T,
-        bool P = IS_PUSH,
-        typename std::enable_if<P && std::is_same<Counter, typename CounterType<Derived>::type>::value, int>::type = 0
-    >
-    ATOMIC_QUEUE_NODISCARD
-    ATOMIC_QUEUE_INLINE bool try_push(AtomicQueueCommon<Derived>& q, T&& element) noexcept {
-        Counter end;
-        if(ATOMIC_QUEUE_UNLIKELY(!try_reserve_(q, end)))
-            return false;
-        q.do_push(std::forward<T>(element), end);
-        return true;
-    }
-
-    template<
-        class Derived,
-        class T,
-        bool P = IS_PUSH,
-        typename std::enable_if<!P && std::is_same<Counter, typename CounterType<Derived>::type>::value, int>::type = 0
-    >
-    ATOMIC_QUEUE_NODISCARD
-    ATOMIC_QUEUE_INLINE bool try_pop(AtomicQueueCommon<Derived>& q, T& element) noexcept {
-        Counter beg;
-        if(ATOMIC_QUEUE_UNLIKELY(!try_reserve_(q, beg)))
-            return false;
-        element = q.do_pop(beg);
-        return true;
     }
 };
 
@@ -459,15 +427,52 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-template<class Counter> using ProducerCache = details::IndexCache<Counter, true>;
-template<class Counter> using ConsumerCache = details::IndexCache<Counter, false>;
+template<class Counter>
+class ProducerCache {
+    details::IndexCache<Counter> beg_;
+
+public:
+    template<class Derived>
+    ATOMIC_QUEUE_INLINE constexpr ProducerCache(AtomicQueueCommon<Derived> const& q) noexcept
+        : beg_{q.beg_.load(X)}
+    {}
+
+    template<class Queue, class T>
+    ATOMIC_QUEUE_NODISCARD
+    ATOMIC_QUEUE_INLINE bool try_push(Queue& q, T&& element) noexcept {
+        Counter end;
+        if(ATOMIC_QUEUE_UNLIKELY(!beg_.template try_reserve<true>(q, end)))
+            return false;
+        q.do_push(std::forward<T>(element), end);
+        return true;
+    }
+};
+
+template<class Counter>
+class ConsumerCache {
+    details::IndexCache<Counter> end_;
+
+public:
+    template<class Derived>
+    ATOMIC_QUEUE_INLINE constexpr ConsumerCache(AtomicQueueCommon<Derived> const& q) noexcept
+        : end_{q.end_.load(X) - q.capacity()}
+    {}
+
+    template<class Queue, class T>
+    ATOMIC_QUEUE_NODISCARD
+    ATOMIC_QUEUE_INLINE bool try_pop(Queue& q, T& element) noexcept {
+        Counter beg;
+        if(ATOMIC_QUEUE_UNLIKELY(!end_.template try_reserve<false>(q, beg)))
+            return false;
+        element = q.do_pop(beg);
+        return true;
+    }
+};
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 template<class Derived>
 class AtomicQueueCommon {
-    template<class, bool> friend class details::IndexCache;
-
     ATOMIC_QUEUE_INLINE constexpr auto& downcast() noexcept { return static_cast<Derived&>(*this); }
     ATOMIC_QUEUE_INLINE constexpr auto& downcast() const noexcept { return static_cast<Derived const&>(*this); }
 
@@ -603,29 +608,15 @@ protected:
         state.store(STORED, R);
     }
 
-private:
-    template<class T>
-    ATOMIC_QUEUE_INLINE void do_push(T&& element, Counter end) noexcept {
-        downcast().do_push(std::forward<T>(element), end);
-    }
-
-    ATOMIC_QUEUE_INLINE auto do_pop(Counter beg) noexcept {
-        return downcast().do_pop(beg);
-    }
-
 public:
     using ProducerCache = atomic_queue::ProducerCache<Counter>;
     using ConsumerCache = atomic_queue::ConsumerCache<Counter>;
+    friend ProducerCache;
+    friend ConsumerCache;
+    friend details::IndexCache<Counter>;
 
-    ATOMIC_QUEUE_NODISCARD
-    ATOMIC_QUEUE_INLINE ProducerCache producer_cache() const noexcept {
-        return ProducerCache{beg_.load(X)};
-    }
-
-    ATOMIC_QUEUE_NODISCARD
-    ATOMIC_QUEUE_INLINE ConsumerCache consumer_cache() const noexcept {
-        return ConsumerCache{end_.load(X) - capacity()};
-    }
+    ATOMIC_QUEUE_NODISCARD ATOMIC_QUEUE_INLINE ProducerCache producer_cache() const noexcept { return *this; }
+    ATOMIC_QUEUE_NODISCARD ATOMIC_QUEUE_INLINE ConsumerCache consumer_cache() const noexcept { return *this; }
 
     template<class T>
     ATOMIC_QUEUE_NODISCARD
@@ -649,12 +640,6 @@ public:
 
     template<class T>
     ATOMIC_QUEUE_NODISCARD
-    ATOMIC_QUEUE_INLINE bool try_push(T&& element, ProducerCache& cache) noexcept {
-        return cache.try_push(*this, std::forward<T>(element));
-    }
-
-    template<class T>
-    ATOMIC_QUEUE_NODISCARD
     ATOMIC_QUEUE_INLINE bool try_pop(T& element) noexcept {
         auto beg = beg_.load(X);
         if(Derived::spsc_) {
@@ -671,12 +656,6 @@ public:
 
         element = downcast().do_pop(beg);
         return true;
-    }
-
-    template<class T>
-    ATOMIC_QUEUE_NODISCARD
-    ATOMIC_QUEUE_INLINE bool try_pop(T& element, ConsumerCache& cache) noexcept {
-        return cache.try_pop(*this, element);
     }
 
     template<class T>
@@ -745,6 +724,8 @@ class AtomicQueue : public AtomicQueueCommon<AtomicQueue<T, CAPACITY, NIL, MINIM
     using Base = AtomicQueueCommon<AtomicQueue>;
     friend Base;
     using typename Base::Counter;
+    friend typename Base::ConsumerCache;
+    friend typename Base::ProducerCache;
 
     static_assert(CAPACITY >= details::CAPACITY_MIN, "CAPACITY is too low.");
     static_assert(CAPACITY <= details::CAPACITY_MAX, "CAPACITY is too high.");
@@ -788,6 +769,8 @@ class AtomicQueue2 : public AtomicQueueCommon<AtomicQueue2<T, CAPACITY, MINIMIZE
     using Base = AtomicQueueCommon<AtomicQueue2>;
     friend Base;
     using typename Base::Counter;
+    friend typename Base::ConsumerCache;
+    friend typename Base::ProducerCache;
 
     static_assert(CAPACITY >= details::CAPACITY_MIN, "CAPACITY is too low.");
     static_assert(CAPACITY <= details::CAPACITY_MAX, "CAPACITY is too high.");
@@ -828,6 +811,8 @@ class AtomicQueueB : private std::allocator_traits<A>::template rebind_alloc<std
     using AllocatorElements = typename std::allocator_traits<A>::template rebind_alloc<std::atomic<T>>;
     using Base = AtomicQueueCommon<AtomicQueueB>;
     friend Base;
+    friend typename Base::ConsumerCache;
+    friend typename Base::ProducerCache;
 
     static constexpr bool total_order_ = TOTAL_ORDER;
     static constexpr bool spsc_ = SPSC;
@@ -923,6 +908,8 @@ class AtomicQueueB2 : private std::allocator_traits<A>::template rebind_alloc<un
     using StorageAllocator = typename std::allocator_traits<A>::template rebind_alloc<unsigned char>;
     using Base = AtomicQueueCommon<AtomicQueueB2>;
     friend Base;
+    friend typename Base::ConsumerCache;
+    friend typename Base::ProducerCache;
 
     static constexpr bool total_order_ = TOTAL_ORDER;
     static constexpr bool spsc_ = SPSC;
