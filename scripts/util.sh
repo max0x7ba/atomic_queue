@@ -62,10 +62,6 @@ EOF
 function benchmark {(
     set -eu
 
-    local commit="$(git rev-parse --short HEAD)"
-    local N=${N:-1}
-    local benchmark_cmd=(make -R -j8 T=2 TOOLSET=gcc-14)
-
     local -A ryzen_5825u=(
         [smt1]=0-15
         [smt0]=0-15:2
@@ -79,14 +75,18 @@ function benchmark {(
         [smt0]=0-15
     )
 
-    for target in clean "run_tests all"; do
-        ${benchmark_cmd[@]} $target
-    done
-
-    local cpu_name="$1" name cpu_list target
+    local cpu_name=$1
     local -n cpu_lists=$1
-    for name in "${!cpu_lists[@]}"; do
-        taskset -c "${cpu_lists[$name]}" time ${benchmark_cmd[@]} run_benchmarks_n N=$N TAG=${commit}.${cpu_name}.${name}
+    local N=${N:-1}
+    local commit="$(git rev-parse --short HEAD)"
+
+    local make=(make -R -j8 T=2 TOOLSET=${TOOLSET:-gcc-14})
+    ${make[@]} clean
+    ${make[@]} all run_tests
+
+    local cpu_list_name
+    for cpu_list_name in "${!cpu_lists[@]}"; do
+        taskset -c "${cpu_lists[$cpu_list_name]}" time ${make[@]} N=$N TAG=${commit}.${cpu_name}.${cpu_list_name} run_benchmarks_n
     done
 )}
 
