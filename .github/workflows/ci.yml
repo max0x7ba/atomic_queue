@@ -71,7 +71,7 @@ jobs:
       if: ${{ matrix.toolset == 'ftlc' }}
       run: |
         curl -fsSL https://ftlc.sh | bash
-        ~/.ftlc/bin/ftlc upgrade 0.5.3
+        ~/.ftlc/bin/ftlc upgrade 0.5.5
         echo ~/.ftlc/bin >> "$GITHUB_PATH"
 
     - name: Environment info
