@@ -390,6 +390,16 @@ struct CounterType<AtomicQueue2<T, CAPACITY, MINIMIZE_CONTENTION, MAXIMIZE_THROU
 // [cached_, cached_ + cap - 1] mod 2^W (beg for producers, end - cap for consumers), initialized from the queue's
 // current peer counter by AtomicQueueCommon::producer_cache()/consumer_cache().
 
+template<bool is_spsc, class Counter>
+ATOMIC_QUEUE_SINLINE constexpr bool try_update_counter(std::atomic<Counter>& c, Counter& i) noexcept {
+    if(is_spsc) {
+        c.store(i + 1, X);
+        return true;
+    }
+    else
+        return c.compare_exchange_weak(i, i + 1, X, X);
+}
+
 template<class Counter>
 class ProducerCache {
     Counter beg_;
@@ -405,8 +415,7 @@ public:
     ATOMIC_QUEUE_INLINE bool try_push(Queue& q, T&& element) noexcept {
         auto const cap = q.capacity();
         auto end = q.end_.load(X);
-
-        for(;;) {
+        do {
             auto n_elem = end - beg_;
             if(ATOMIC_QUEUE_UNLIKELY(n_elem >= cap)) {
                 beg_ = q.beg_.load(X);
@@ -414,16 +423,7 @@ public:
                 if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) >= as_signed(cap)))
                     return false;
             }
-
-            if(q.is_spsc()) {
-                q.end_.store(end + 1, X);
-                break;
-            }
-            else {
-                if(ATOMIC_QUEUE_LIKELY(q.end_.compare_exchange_weak(end, end + 1, X, X)))
-                    break; // This loop is not FIFO.
-            }
-        }
+        } while(ATOMIC_QUEUE_UNLIKELY(!try_update_counter<q.is_spsc()>(q.end_, end)));
 
         q.do_push(std::forward<T>(element), end);
         return true;
@@ -444,8 +444,7 @@ public:
     ATOMIC_QUEUE_NODISCARD
     ATOMIC_QUEUE_INLINE bool try_pop(Queue& q, T& element) noexcept {
         auto beg = q.beg_.load(X);
-
-        for(;;) {
+        do {
             auto n_elem = end_ - beg;
             if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) <= 0)) {
                 end_ = q.end_.load(X);
@@ -453,16 +452,7 @@ public:
                 if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) <= 0))
                     return false;
             }
-
-            if(q.is_spsc()) {
-                q.beg_.store(beg + 1, X);
-                break;
-            }
-            else {
-                if(ATOMIC_QUEUE_LIKELY(q.beg_.compare_exchange_weak(beg, beg + 1, X, X)))
-                    break; // This loop is not FIFO.
-            }
-        }
+        } while(ATOMIC_QUEUE_UNLIKELY(!try_update_counter<q.is_spsc()>(q.beg_, beg)));
 
         element = q.do_pop(beg);
         return true;
