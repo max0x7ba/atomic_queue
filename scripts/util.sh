@@ -92,15 +92,15 @@ function benchmark {(
 
 
 # cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/0160a9b.ryzen_5825u.*.33.txt
-# cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/98c996b.ryzen_5950x.*.33.txt
+# cd ~/src/atomic_queue; source ./scripts/util.sh; format_benchmark results/benchmarks.0da5e70.ryzen_5950x.*.33.txt
 function format_benchmark {(
     set -eu
     local prefix=(cc smt) r m
     for r in "$@"; do
-        [[ "$r" =~ results/([^.]+)\.([^.]+)\.smt([01])\. ]] || raise "$r"
-        # local commit=${BASH_REMATCH[1]}
-        local cpu_name=${BASH_REMATCH[2]}
-        local -i smt=${BASH_REMATCH[3]}
+        [[ "$r" =~ results/(benchmarks\.)?([^.]+)\.([^.]+)\.smt([01])\. ]] || raise "$r"
+        # local commit=${BASH_REMATCH[2]}
+        local cpu_name=${BASH_REMATCH[3]}
+        local -i smt=${BASH_REMATCH[4]}
         for m in scalability latency; do
             printf "// %s\n%s_%s_%s: " "$r" ${prefix[$smt]} $m $cpu_name
             scripts/${m}_to_json.py < "$r"
