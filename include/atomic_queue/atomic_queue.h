@@ -386,19 +386,54 @@ struct CounterType<AtomicQueue2<T, CAPACITY, MINIMIZE_CONTENTION, MAXIMIZE_THROU
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Thread-owned peer index cache for try_push/try_pop. Stores the lower bound of the cached valid index window
-// [cached_, cached_ + cap - 1] mod 2^W (beg for producers, end - cap for consumers), initialized from the queue's
-// current peer counter by AtomicQueueCommon::producer_cache()/consumer_cache().
-
-template<bool is_spsc, class Counter>
-ATOMIC_QUEUE_SINLINE constexpr bool try_update_counter(std::atomic<Counter>& c, Counter& i) noexcept {
-    if(is_spsc) {
+template<bool spsc, class Counter>
+ATOMIC_QUEUE_SINLINE constexpr bool try_next(std::atomic<Counter>& c, Counter& i) noexcept {
+    if(spsc) {
         c.store(i + 1, X);
         return true;
     }
     else
         return c.compare_exchange_weak(i, i + 1, X, X);
 }
+
+template<bool spsc, bool total_order, class Counter>
+ATOMIC_QUEUE_SINLINE constexpr Counter next(std::atomic<Counter>& c) noexcept {
+    if(spsc) {
+        auto i = c.load(X);
+        c.store(i + 1, X);
+        return i;
+    }
+    else {
+        constexpr auto mo = total_order ? std::memory_order_seq_cst : std::memory_order_relaxed;
+        return c.fetch_add(1, mo); // FIFO and total order on Intel regardless, as of 2019.
+    }
+}
+
+
+template<bool spsc, bool maximize_throughput, StateE EXPECTED, StateE DESIRED>
+ATOMIC_QUEUE_SINLINE void wait_state(std::atomic<State>& state) noexcept {
+    if(spsc) {
+        while(ATOMIC_QUEUE_UNLIKELY(state.load(A) != EXPECTED)) // Hint the branch as not taken when the queue is not empty.
+            if(maximize_throughput)
+                spin_loop_pause();
+    }
+    else {
+        State expected, desired = DESIRED;
+        ATOMIC_QUEUE_LEAN_REG(desired);
+        while(ATOMIC_QUEUE_UNLIKELY(!state.compare_exchange_weak((expected = EXPECTED), desired, A, X))) { // Hint the branch as not taken when the queue is not empty.
+            do // Do speculative loads while busy-waiting to avoid broadcasting RFO messages.
+                spin_loop_pause();
+            while(ATOMIC_QUEUE_UNLIKELY(maximize_throughput && state.load(X) != EXPECTED));
+            ATOMIC_QUEUE_LEAN_REG(desired);
+        }
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Thread-owned peer index cache for try_push/try_pop. Stores the lower bound of the cached valid index window
+// [cached_, cached_ + cap - 1] mod 2^W (beg for producers, end - cap for consumers), initialized from the queue's
+// current peer counter by AtomicQueueCommon::producer_cache()/consumer_cache().
 
 template<class Counter>
 class ProducerCache {
@@ -423,7 +458,7 @@ public:
                 if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) >= as_signed(cap)))
                     return false;
             }
-        } while(ATOMIC_QUEUE_UNLIKELY(!try_update_counter<q.is_spsc()>(q.end_, end)));
+        } while(ATOMIC_QUEUE_UNLIKELY(!try_next<q.is_spsc()>(q.end_, end)));
 
         q.do_push(std::forward<T>(element), end);
         return true;
@@ -452,7 +487,7 @@ public:
                 if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) <= 0))
                     return false;
             }
-        } while(ATOMIC_QUEUE_UNLIKELY(!try_update_counter<q.is_spsc()>(q.beg_, beg)));
+        } while(ATOMIC_QUEUE_UNLIKELY(!try_next<q.is_spsc()>(q.beg_, beg)));
 
         element = q.do_pop(beg);
         return true;
@@ -509,10 +544,7 @@ protected:
         auto& q_element = elements[idx];
 
         if(Derived::spsc_) {
-            for(;;) {
-                element = q_element.load(A);
-                if(ATOMIC_QUEUE_LIKELY(element != NIL))
-                    break;
+            while(ATOMIC_QUEUE_UNLIKELY((element = q_element.load(A)) == NIL)) {
                 if(Derived::maximize_throughput_)
                     spin_loop_pause();
             }
@@ -556,22 +588,7 @@ protected:
     template<class T>
     ATOMIC_QUEUE_SINLINE T do_pop(std::atomic<State>* ATOMIC_QUEUE_RESTRICT states, T* ATOMIC_QUEUE_RESTRICT elements, unsigned idx) noexcept {
         auto& state = states[idx];
-
-        if(Derived::spsc_) {
-            while(ATOMIC_QUEUE_UNLIKELY(state.load(A) != STORED)) // Hint the branch as not taken when the queue is not empty.
-                if(Derived::maximize_throughput_)
-                    spin_loop_pause();
-        }
-        else {
-            State expected, desired = LOADING;
-            ATOMIC_QUEUE_LEAN_REG(desired);
-            while(ATOMIC_QUEUE_UNLIKELY(!state.compare_exchange_weak((expected = STORED), desired, A, X))) { // Hint the branch as not taken when the queue is not empty.
-                do // Do speculative loads while busy-waiting to avoid broadcasting RFO messages.
-                    spin_loop_pause();
-                while(ATOMIC_QUEUE_UNLIKELY(Derived::maximize_throughput_ && state.load(X) != STORED));
-                ATOMIC_QUEUE_LEAN_REG(desired);
-            }
-        }
+        details::wait_state<Derived::spsc_, Derived::maximize_throughput_, STORED, LOADING>(state);
 
         T element{std::move(elements[idx])};
         state.store(EMPTY, R);
@@ -581,22 +598,7 @@ protected:
     template<class U, class T>
     ATOMIC_QUEUE_SINLINE void do_push(U&& element, std::atomic<State>* ATOMIC_QUEUE_RESTRICT states, T* ATOMIC_QUEUE_RESTRICT elements, unsigned idx) noexcept {
         auto& state = states[idx];
-
-        if(Derived::spsc_) {
-            while(ATOMIC_QUEUE_UNLIKELY(state.load(A) != EMPTY)) // Hint the branch as not taken when the queue is not full.
-                if(Derived::maximize_throughput_)
-                    spin_loop_pause();
-        }
-        else {
-            State expected, desired = STORING;
-            ATOMIC_QUEUE_LEAN_REG(desired);
-            while(ATOMIC_QUEUE_UNLIKELY(!state.compare_exchange_weak((expected = EMPTY), desired, A, X))) {// Hint the branch as not taken when the queue is not full.
-                do // Do speculative loads while busy-waiting to avoid broadcasting RFO messages.
-                    spin_loop_pause();
-                while(ATOMIC_QUEUE_UNLIKELY(Derived::maximize_throughput_ && state.load(X) != EMPTY));
-                ATOMIC_QUEUE_LEAN_REG(desired);
-            }
-        }
+        details::wait_state<Derived::spsc_, Derived::maximize_throughput_, EMPTY, STORING>(state);
 
         elements[idx] = std::forward<U>(element);
         state.store(STORED, R);
@@ -615,17 +617,10 @@ public:
     ATOMIC_QUEUE_NODISCARD
     ATOMIC_QUEUE_INLINE bool try_push(T&& element) noexcept {
         auto end = end_.load(X);
-        if(Derived::spsc_) {
+        do
             if(ATOMIC_QUEUE_UNLIKELY(as_signed(end - beg_.load(X)) >= as_signed(capacity())))
                 return false;
-            end_.store(end + 1, X);
-        }
-        else {
-            do {
-                if(ATOMIC_QUEUE_UNLIKELY(as_signed(end - beg_.load(X)) >= as_signed(capacity())))
-                    return false;
-            } while(ATOMIC_QUEUE_UNLIKELY(!end_.compare_exchange_weak(end, end + 1, X, X))); // This loop is not FIFO.
-        }
+        while(ATOMIC_QUEUE_UNLIKELY(!details::try_next<Derived::spsc_>(end_, end))); // This loop is not FIFO.
 
         downcast().do_push(std::forward<T>(element), end);
         return true;
@@ -635,17 +630,10 @@ public:
     ATOMIC_QUEUE_NODISCARD
     ATOMIC_QUEUE_INLINE bool try_pop(T& element) noexcept {
         auto beg = beg_.load(X);
-        if(Derived::spsc_) {
+        do
             if(ATOMIC_QUEUE_UNLIKELY(as_signed(end_.load(X) - beg) <= 0))
                 return false;
-            beg_.store(beg + 1, X);
-        }
-        else {
-            do {
-                if(ATOMIC_QUEUE_UNLIKELY(as_signed(end_.load(X) - beg) <= 0))
-                    return false;
-            } while(ATOMIC_QUEUE_UNLIKELY(!beg_.compare_exchange_weak(beg, beg + 1, X, X))); // This loop is not FIFO.
-        }
+        while(ATOMIC_QUEUE_UNLIKELY(!details::try_next<Derived::spsc_>(beg_, beg))); // This loop is not FIFO.
 
         element = downcast().do_pop(beg);
         return true;
@@ -653,28 +641,12 @@ public:
 
     template<class T>
     ATOMIC_QUEUE_INLINE void push(T&& element) noexcept {
-        Counter end;
-        if(Derived::spsc_) {
-            end = end_.load(X);
-            end_.store(end + 1, X);
-        }
-        else {
-            constexpr auto memory_order = Derived::total_order_ ? std::memory_order_seq_cst : std::memory_order_relaxed;
-            end = end_.fetch_add(1, memory_order); // FIFO and total order on Intel regardless, as of 2019.
-        }
+        auto end = details::next<Derived::spsc_, Derived::total_order_>(end_);
         downcast().do_push(std::forward<T>(element), end);
     }
 
     ATOMIC_QUEUE_INLINE auto pop() noexcept {
-        Counter beg;
-        if(Derived::spsc_) {
-            beg = beg_.load(X);
-            beg_.store(beg + 1, X);
-        }
-        else {
-            constexpr auto memory_order = Derived::total_order_ ? std::memory_order_seq_cst : std::memory_order_relaxed;
-            beg = beg_.fetch_add(1, memory_order); // FIFO and total order on Intel regardless, as of 2019.
-        }
+        auto beg = details::next<Derived::spsc_, Derived::total_order_>(beg_);
         return downcast().do_pop(beg);
     }
 
