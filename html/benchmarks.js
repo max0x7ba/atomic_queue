@@ -139,7 +139,7 @@ $(function() {
         },
         yAxis: {
             min: 0,
-            max: 500,
+            max: 400,
             tickInterval: 100,
             title: { text: 'latency, nanoseconds/round-trip' }
         },
