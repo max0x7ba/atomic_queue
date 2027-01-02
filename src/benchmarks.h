@@ -92,31 +92,25 @@ struct RetryDecorator : Queue {
 // Use the index cache in MPMC benchmarks only.
 
 template<class Queue>
-struct ProducerOf<RetryDecorator<Queue>, std::enable_if_t<!Type<Queue>::type::is_spsc()>> {
-    typename Queue::ProducerCache cache_;
-
-    ATOMIC_QUEUE_INLINE ProducerOf(Queue const& q) noexcept
-        : cache_(q)
-    {}
+struct ProducerOf<RetryDecorator<Queue>, std::enable_if_t<!Type<Queue>::type::is_spsc()>> : Queue::ProducerCache {
+    using Queue::ProducerCache::ProducerCache;
 
     template<class T>
     ATOMIC_QUEUE_INLINE void push(Queue& q, T&& element) noexcept {
-        while(ATOMIC_QUEUE_UNLIKELY(!cache_.try_push(q, std::forward<T>(element))))
+        while(ATOMIC_QUEUE_UNLIKELY(!this->try_push(q, std::forward<T>(element))))
             spin_loop_pause();
     }
 };
 
 template<class Queue>
-struct ConsumerOf<RetryDecorator<Queue>, std::enable_if_t<!Type<Queue>::type::is_spsc()>> {
-    typename Queue::ConsumerCache cache_;
+struct ConsumerOf<RetryDecorator<Queue>, std::enable_if_t<!Type<Queue>::type::is_spsc()>> : Queue::ConsumerCache {
+    using Queue::ConsumerCache::ConsumerCache;
 
-    ATOMIC_QUEUE_INLINE ConsumerOf(Queue const& q) noexcept
-        : cache_(q)
-    {}
+    using T = typename Queue::value_type;
 
-    ATOMIC_QUEUE_INLINE auto pop(Queue& q) noexcept {
-        typename Queue::value_type element;
-        while(ATOMIC_QUEUE_UNLIKELY(!cache_.try_pop(q, element)))
+    ATOMIC_QUEUE_INLINE T pop(Queue& q) noexcept {
+        T element;
+        while(ATOMIC_QUEUE_UNLIKELY(!this->try_pop(q, element)))
             spin_loop_pause();
         return element;
     }
