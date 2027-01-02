@@ -111,8 +111,8 @@ struct RemapBmi {
     template<class B>
     ATOMIC_QUEUE_SINLINE unsigned remap(unsigned idx, unsigned size, B) noexcept {
         static_assert(ATOMIC_QUEUE_FULL_THROTTLE == 1, "Unexpected ATOMIC_QUEUE_FULL_THROTTLE value.");
-        unsigned nn  = B::count2;
-        ATOMIC_QUEUE_REG(nn); // Disable constant propagation for nn to prevent the compiler from transforming the following code.
+        unsigned nn = B::count2;
+        ATOMIC_QUEUE_LEAN_REG(nn); // Disable constant propagation for nn to prevent the compiler from transforming the following code.
 
 #ifdef __BMI2__
         unsigned new_line_idx = _bzhi_u32(idx, nn) << B::count; // BMI2 bzhi supersedes mov + and.
@@ -397,9 +397,12 @@ ATOMIC_QUEUE_SINLINE constexpr bool try_next(std::atomic<Counter>& c, Counter& i
 }
 
 template<bool spsc, bool total_order, class Counter>
-ATOMIC_QUEUE_SINLINE constexpr Counter next(std::atomic<Counter>& c) noexcept {
+ATOMIC_QUEUE_SINLINE Counter next(std::atomic<Counter>& c) noexcept {
     if(spsc) {
         auto i = c.load(X);
+        // auto j = i + 1;
+        // ATOMIC_QUEUE_LEAN_REG(j);
+        // c.store(j, X);
         c.store(i + 1, X);
         return i;
     }
@@ -451,14 +454,12 @@ public:
         auto const cap = q.capacity();
         auto end = q.end_.load(X);
         do {
-            auto n_elem = end - beg_;
-            if(ATOMIC_QUEUE_UNLIKELY(n_elem >= cap)) {
+            if(ATOMIC_QUEUE_UNLIKELY(end - beg_ >= cap)) {
                 beg_ = q.beg_.load(X);
-                n_elem = end - beg_;
-                if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) >= as_signed(cap)))
+                if(ATOMIC_QUEUE_UNLIKELY(as_signed(end - beg_) >= as_signed(cap)))
                     return false;
             }
-        } while(ATOMIC_QUEUE_UNLIKELY(!try_next<q.is_spsc()>(q.end_, end)));
+        } while(ATOMIC_QUEUE_UNLIKELY(!try_next<Queue::is_spsc()>(q.end_, end)));
 
         q.do_push(std::forward<T>(element), end);
         return true;
@@ -480,14 +481,12 @@ public:
     ATOMIC_QUEUE_INLINE bool try_pop(Queue& q, T& element) noexcept {
         auto beg = q.beg_.load(X);
         do {
-            auto n_elem = end_ - beg;
-            if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) <= 0)) {
+            if(ATOMIC_QUEUE_UNLIKELY(as_signed(end_ - beg) <= 0)) {
                 end_ = q.end_.load(X);
-                n_elem = end_ - beg;
-                if(ATOMIC_QUEUE_UNLIKELY(as_signed(n_elem) <= 0))
+                if(ATOMIC_QUEUE_UNLIKELY(as_signed(end_ - beg) <= 0))
                     return false;
             }
-        } while(ATOMIC_QUEUE_UNLIKELY(!try_next<q.is_spsc()>(q.beg_, beg)));
+        } while(ATOMIC_QUEUE_UNLIKELY(!try_next<Queue::is_spsc()>(q.beg_, beg)));
 
         element = q.do_pop(beg);
         return true;
