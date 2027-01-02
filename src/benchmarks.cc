@@ -625,18 +625,7 @@ ATOMIC_QUEUE_NOINLINE void run_throughput_benchmarks(Params const* params) {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 template<class Queue>
-ATOMIC_QUEUE_NOINLINE void ping_pong_receiver(SharedState* ctx0, ThreadState* thread0) {
-#if ATOMIC_QUEUE_FULL_THROTTLE
-    // Vacate the most desirable i386 registers with the shortest instruction encoding for more frequently accessed objects.
-    // Move these rarely accessed objects into callee-saved [r12,15] registers, which often require 1-byte longer instruction encoding
-    register auto* ctx asm("r14") = ctx0;
-    register auto* thread asm("r15") = thread0;
-    asm("":"+r"(ctx), "+r"(thread));
-#else
-    auto* ctx = ctx0;
-    auto* thread = thread0;
-#endif
-
+ATOMIC_QUEUE_NOINLINE void ping_pong_receiver(SharedState* ctx, ThreadState* thread) {
     // C++ strict-aliasing rules assume that q1 and q2 may alias. Specify explicitly these pointers never alias.
     Queue* ATOMIC_QUEUE_RESTRICT q1 = static_cast<Queue*>(ctx->queue0);
     Queue* ATOMIC_QUEUE_RESTRICT q2 = static_cast<Queue*>(ctx->queue1);
@@ -658,18 +647,7 @@ ATOMIC_QUEUE_NOINLINE void ping_pong_receiver(SharedState* ctx0, ThreadState* th
 }
 
 template<class Queue>
-ATOMIC_QUEUE_NOINLINE void ping_pong_sender(SharedState* ctx0, ThreadState* thread0) {
-#if ATOMIC_QUEUE_FULL_THROTTLE
-    // Vacate the most desirable i386 registers with the shortest instruction encoding for more frequently accessed objects.
-    // Move these rarely accessed objects into callee-saved [r12,15] registers, which often require 1-byte longer instruction encoding
-    register auto* ctx asm("r14") = ctx0;
-    register auto* thread asm("r15") = thread0;
-    asm("":"+r"(ctx), "+r"(thread));
-#else
-    auto* ctx = ctx0;
-    auto* thread = thread0;
-#endif
-
+ATOMIC_QUEUE_NOINLINE void ping_pong_sender(SharedState* ctx, ThreadState* thread) {
     // C++ strict-aliasing rules assume that q1 and q2 may alias. Specify explicitly these pointers never alias.
     Queue* ATOMIC_QUEUE_RESTRICT q1 = static_cast<Queue*>(ctx->queue0);
     Queue* ATOMIC_QUEUE_RESTRICT q2 = static_cast<Queue*>(ctx->queue1);
